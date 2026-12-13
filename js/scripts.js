@@ -1,1168 +1,2303 @@
-/**
- * Portfolio Website
- */
-
-// Console Easter Egg
 (function () {
-  const titleStyles = [
-    "color: #ff6b6b",
-    "background: #1a1a1a",
-    "padding: 12px 20px",
-    "font-size: 18px",
-    "font-weight: bold",
-    "border-radius: 5px",
-    "text-shadow: 0 1px 0 #000",
-    "line-height: 1.5",
-  ].join(";");
+  "use strict";
 
-  console.log("%cMade with ❤️ by NexiLune", titleStyles);
-})();
+  // Console Easter Egg
+  (function () {
+    const titleStyles = [
+      "color: #ff6b6b",
+      "background: #1a1a1a",
+      "padding: 12px 20px",
+      "font-size: 18px",
+      "font-weight: bold",
+      "border-radius: 5px",
+      "text-shadow: 0 1px 0 #000",
+      "line-height: 1.5",
+    ].join(";");
 
-// Main namespace to avoid global scope pollution
-const Portfolio = {
-  // Configuration settings
-  config: {
-    particles: {
-      baseCount: 100,
-      connectionDistance: 150,
-      speed: 0.2,
-      mouseRadius: 180,
-    },
-    typing: {
-      baseSpeed: 70,
-      mistakeProbability: 0.03,
-      phraseDelay: 1500,
-    },
-    loading: {
-      duration: 2800,
-      fadeOutTime: 800,
-      staggerDelay: 120,
-      elementDelay: 250,
-      finalDelay: 600,
-    },
-    magnetic: {
-      strength: 25,
-      maxMovement: 15,
-    },
-    // DOM elements cache
-    elements: {
-      loadingScreen: null,
-      container: null,
-      nameText: null,
-      typingContainer: null,
-      subtitle: null,
-      btnWrapper: null,
-      heroElements: null,
-    },
-  },
+    console.log("%cMade with ❤️ by NexiLune", titleStyles);
+  })();
 
-  // Utility functions
-  utils: {
-    // Throttle function to limit execution frequency
-    throttle(callback, delay = 15) {
-      let isThrottled = false;
+  const reducedMotion =
+    window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-      return function (...args) {
-        if (isThrottled) return;
+  const isTouch =
+    "ontouchstart" in window ||
+    navigator.maxTouchPoints > 0 ||
+    (window.matchMedia && window.matchMedia("(hover: none)").matches);
 
-        isThrottled = true;
-        callback.apply(this, args);
+  let injectShockwave = null;
 
-        setTimeout(() => {
-          isThrottled = false;
-        }, delay);
-      };
-    },
+  function clamp(v, lo, hi) {
+    return Math.min(Math.max(v, lo), hi);
+  }
 
-    // Device detection
-    isTouchDevice: () => {
-      return (
-        "ontouchstart" in window ||
-        navigator.maxTouchPoints > 0 ||
-        navigator.msMaxTouchPoints > 0
+  function smoothstep(edge0, edge1, x) {
+    const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  function createSoundEngine() {
+    const SCALE = [293.66, 349.23, 440.0, 523.25, 659.25, 783.99, 880.0];
+    const HOVER_NOTES = [659.25, 783.99, 880.0];
+    const HOVER_PANS = [-0.22, 0, 0.22];
+
+    let muted = false;
+    try {
+      muted = localStorage.getItem("nexilune_muted") === "1";
+    } catch (_) {}
+
+    let ctx = null;
+    let masterGain = null;
+    let compressor = null;
+    let dryBus = null;
+    let wetBus = null;
+    let noiseBuf = null;
+
+    let unlocked = false;
+    let eventsPlayed = 0;
+    let lastEvent = "";
+    let holdLockCount = 0;
+    let spinPeakGain = 0;
+    let noteStep = 0;
+    let lastHoverAt = 0;
+
+    let holdOsc1 = null;
+    let holdOsc2 = null;
+    let holdNoise = null;
+    let holdGain1 = null;
+    let holdGain2 = null;
+    let holdNoiseGain = null;
+    let holdFilter = null;
+    let holdPan = null;
+
+    let spinNoise = null;
+    let spinOsc = null;
+    let spinBp = null;
+    let spinNoiseGain = null;
+    let spinOscGain = null;
+    let spinPan = null;
+
+    const record = (name) => {
+      eventsPlayed++;
+      lastEvent = name;
+    };
+
+    const ensureContext = () => {
+      if (ctx) {
+        try {
+          if (ctx.state === "suspended") {
+            const p = ctx.resume();
+            if (p && p.then) {
+              p.then(() => {
+                unlocked = ctx && ctx.state === "running";
+              }).catch(() => {});
+            }
+          }
+          unlocked = ctx.state === "running";
+        } catch (_) {}
+        return ctx;
+      }
+
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+
+      try {
+        ctx = new AC();
+        const t = ctx.currentTime;
+        masterGain = ctx.createGain();
+        masterGain.gain.setValueAtTime(muted ? 0.0001 : 0.78, t);
+
+        compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-14, t);
+        compressor.knee.setValueAtTime(18, t);
+        compressor.ratio.setValueAtTime(4, t);
+        compressor.attack.setValueAtTime(0.005, t);
+        compressor.release.setValueAtTime(0.14, t);
+        compressor.connect(masterGain);
+        masterGain.connect(ctx.destination);
+
+        dryBus = ctx.createGain();
+        dryBus.gain.setValueAtTime(0.86, t);
+        dryBus.connect(compressor);
+
+        wetBus = ctx.createGain();
+        wetBus.gain.setValueAtTime(0.28, t);
+        const convolver = ctx.createConvolver();
+        const irLen = Math.floor(ctx.sampleRate * 1.55);
+        const irBuf = ctx.createBuffer(2, irLen, ctx.sampleRate);
+        for (let ch = 0; ch < 2; ch++) {
+          const data = irBuf.getChannelData(ch);
+          let lp = 0;
+          for (let i = 0; i < irLen; i++) {
+            const env =
+              Math.pow(1 - i / irLen, 2.6) * Math.exp(-2.8 * (i / irLen));
+            lp = lp * 0.72 + (Math.random() * 2 - 1) * 0.28;
+            data[i] = lp * env;
+          }
+        }
+        convolver.buffer = irBuf;
+        wetBus.connect(convolver);
+        convolver.connect(compressor);
+
+        const nLen = Math.floor(ctx.sampleRate * 1.5);
+        noiseBuf = ctx.createBuffer(1, nLen, ctx.sampleRate);
+        const nData = noiseBuf.getChannelData(0);
+        for (let i = 0; i < nLen; i++) {
+          nData[i] = Math.random() * 2 - 1;
+        }
+
+        if (ctx.state === "suspended") {
+          const p = ctx.resume();
+          if (p && p.then) {
+            p.then(() => {
+              unlocked = ctx && ctx.state === "running";
+            }).catch(() => {});
+          }
+        }
+        unlocked = ctx.state === "running";
+      } catch (_) {
+        return null;
+      }
+      return ctx;
+    };
+
+    const makePanner = (nx, customPan) => {
+      const panVal =
+        customPan != null
+          ? clamp(customPan, -0.7, 0.7)
+          : clamp(((nx == null ? 0.5 : nx) * 2 - 1) * 0.65, -0.7, 0.7);
+      let node;
+      if (ctx.createStereoPanner) {
+        node = ctx.createStereoPanner();
+        node.pan.setValueAtTime(panVal, ctx.currentTime);
+      } else {
+        node = ctx.createGain();
+      }
+      node.connect(dryBus);
+      node.connect(wetBus);
+      return node;
+    };
+
+    const playTone = (freq, peakGain, attack, decay, dest, startTime, type) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type || "sine";
+      osc.frequency.setValueAtTime(freq, startTime);
+      g.gain.setValueAtTime(0.0001, startTime);
+      g.gain.linearRampToValueAtTime(
+        Math.max(0.0002, peakGain),
+        startTime + attack
       );
-    },
+      g.gain.exponentialRampToValueAtTime(0.0001, startTime + attack + decay);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(startTime);
+      osc.stop(startTime + attack + decay + 0.03);
+    };
 
-    // Check if device is low-end
-    isLowEndDevice: () => {
-      return (
-        (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
-        Portfolio.utils.isTouchDevice() ||
-        window.innerWidth < 768
-      );
-    },
+    const stopHold = () => {
+      if (!ctx || !holdGain1) return;
+      const o1 = holdOsc1;
+      const o2 = holdOsc2;
+      const ns = holdNoise;
+      const g1 = holdGain1;
+      const g2 = holdGain2;
+      const gn = holdNoiseGain;
+      const flt = holdFilter;
+      const pan = holdPan;
+      holdOsc1 = holdOsc2 = holdNoise = null;
+      holdGain1 = holdGain2 = holdNoiseGain = null;
+      holdFilter = holdPan = null;
 
-    // Remove cursor elements on touch devices
-    removeCursorElementsOnTouch: () => {
-      if (Portfolio.utils.isTouchDevice()) {
-        // Find and completely remove cursor elements from the DOM
-        const cursorDot = document.querySelector('.cursor-dot');
-        const coordinatesDisplay = document.querySelector('.cursor-coordinates');
+      try {
+        const t = ctx.currentTime;
+        g1.gain.setTargetAtTime(0.0001, t, 0.012);
+        g2.gain.setTargetAtTime(0.0001, t, 0.012);
+        gn.gain.setTargetAtTime(0.0001, t, 0.012);
+        setTimeout(() => {
+          try {
+            o1.stop();
+            o2.stop();
+            ns.stop();
+            o1.disconnect();
+            o2.disconnect();
+            ns.disconnect();
+            flt.disconnect();
+            pan.disconnect();
+          } catch (_) {}
+        }, 90);
+      } catch (_) {}
+    };
 
-        if (cursorDot) {
-          cursorDot.parentNode.removeChild(cursorDot);
+    const startHold = (nx) => {
+      const c = ensureContext();
+      if (!c) return;
+      stopHold();
+      if (muted) return;
+      try {
+        const t = c.currentTime;
+        holdFilter = c.createBiquadFilter();
+        holdFilter.type = "lowpass";
+        holdFilter.frequency.setValueAtTime(240, t);
+        holdFilter.Q.setValueAtTime(1.2, t);
+        holdPan = makePanner(nx);
+        holdFilter.connect(holdPan);
+
+        holdOsc1 = c.createOscillator();
+        holdOsc1.type = "triangle";
+        holdOsc1.frequency.setValueAtTime(92, t);
+        holdGain1 = c.createGain();
+        holdGain1.gain.setValueAtTime(0.0001, t);
+        holdOsc1.connect(holdGain1);
+        holdGain1.connect(holdFilter);
+
+        holdOsc2 = c.createOscillator();
+        holdOsc2.type = "sine";
+        holdOsc2.frequency.setValueAtTime(184, t);
+        holdGain2 = c.createGain();
+        holdGain2.gain.setValueAtTime(0.0001, t);
+        holdOsc2.connect(holdGain2);
+        holdGain2.connect(holdFilter);
+
+        holdNoise = c.createBufferSource();
+        holdNoise.buffer = noiseBuf;
+        holdNoise.loop = true;
+        holdNoiseGain = c.createGain();
+        holdNoiseGain.gain.setValueAtTime(0.0001, t);
+        holdNoise.connect(holdNoiseGain);
+        holdNoiseGain.connect(holdFilter);
+
+        holdOsc1.start(t);
+        holdOsc2.start(t);
+        holdNoise.start(t);
+      } catch (_) {}
+    };
+
+    const updateHold = (charge, nx) => {
+      if (!ctx || !holdGain1 || muted) return;
+      try {
+        const t = ctx.currentTime;
+        const tau = 0.035;
+        if (charge > 0.02) {
+          const ch = clamp(charge, 0, 1);
+          const f = 92 + 92 * ch;
+          holdOsc1.frequency.setTargetAtTime(f, t, tau);
+          holdOsc2.frequency.setTargetAtTime(f * 2, t, tau);
+          holdFilter.frequency.setTargetAtTime(240 + 1080 * ch, t, tau);
+          holdGain1.gain.setTargetAtTime(0.0001 + 0.115 * ch, t, tau);
+          holdGain2.gain.setTargetAtTime(0.0001 + 0.045 * ch, t, tau);
+          holdNoiseGain.gain.setTargetAtTime(0.0001 + 0.032 * ch, t, tau);
+          if (holdPan && holdPan.pan) {
+            holdPan.pan.setTargetAtTime(
+              clamp(((nx == null ? 0.5 : nx) * 2 - 1) * 0.65, -0.7, 0.7),
+              t,
+              tau
+            );
+          }
+        }
+      } catch (_) {}
+    };
+
+    const playChargeLock = (nx) => {
+      const c = ensureContext();
+      if (!c || muted) return;
+      try {
+        const t = c.currentTime;
+        const pan = makePanner(nx);
+        playTone(880, 0.095, 0.006, 0.24, pan, t, "sine");
+        playTone(1318.5, 0.075, 0.006, 0.24, pan, t, "sine");
+        holdLockCount++;
+        record("chargeLock");
+      } catch (_) {}
+    };
+
+    const playRelease = (nx, charge, combo, onMoon) => {
+      const c = ensureContext();
+      if (!c || muted) return;
+      try {
+        const ch = clamp(charge || 0, 0, 1);
+        const t = c.currentTime;
+        const pan = makePanner(nx);
+
+        // Deep sub-bass sine drop
+        const subOsc = c.createOscillator();
+        const subLp = c.createBiquadFilter();
+        const subGain = c.createGain();
+        subOsc.type = "sine";
+        const fStart = 132 + (108 - 132) * ch;
+        const fEnd = 48 + (32 - 48) * ch;
+        const subDur = 0.12 + ch * 0.44;
+        subOsc.frequency.setValueAtTime(fStart, t);
+        subOsc.frequency.exponentialRampToValueAtTime(fEnd, t + subDur);
+        subLp.type = "lowpass";
+        subLp.frequency.setValueAtTime(380, t);
+        subGain.gain.setValueAtTime(0.0001, t);
+        subGain.gain.linearRampToValueAtTime(0.15 + ch * 0.16, t + 0.008);
+        subGain.gain.exponentialRampToValueAtTime(0.0001, t + subDur + 0.03);
+        subOsc.connect(subLp);
+        subLp.connect(subGain);
+        subGain.connect(pan);
+        subOsc.start(t);
+        subOsc.stop(t + subDur + 0.05);
+
+        // Pentatonic glass droplet
+        const freq = SCALE[((combo || 0) + noteStep++) % SCALE.length];
+        if (ch < 0.15) {
+          playTone(freq, 0.085, 0.005, 0.34, pan, t, "sine");
+          playTone(freq * 2, 0.038, 0.004, 0.22, pan, t, "sine");
+
+          const nSrc = c.createBufferSource();
+          const nBp = c.createBiquadFilter();
+          const nGain = c.createGain();
+          nSrc.buffer = noiseBuf;
+          nBp.type = "bandpass";
+          nBp.frequency.setValueAtTime(2400, t);
+          nBp.Q.setValueAtTime(2.0, t);
+          nGain.gain.setValueAtTime(0.0001, t);
+          nGain.gain.linearRampToValueAtTime(0.038, t + 0.003);
+          nGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.025);
+          nSrc.connect(nBp);
+          nBp.connect(nGain);
+          nGain.connect(pan);
+          nSrc.start(t);
+          nSrc.stop(t + 0.04);
+        } else {
+          playTone(freq, 0.095 + ch * 0.03, 0.008, 0.48 + ch * 0.3, pan, t, "sine");
+          playTone(
+            freq * 1.5,
+            0.068 + ch * 0.025,
+            0.008,
+            0.46 + ch * 0.28,
+            pan,
+            t + 0.04,
+            "sine"
+          );
+          playTone(
+            freq * 2.25,
+            0.048 + ch * 0.02,
+            0.01,
+            0.44 + ch * 0.25,
+            pan,
+            t + 0.08,
+            "sine"
+          );
+
+          const wSrc = c.createBufferSource();
+          const wBp = c.createBiquadFilter();
+          const wGain = c.createGain();
+          const wDur = 0.28 + ch * 0.26;
+          wSrc.buffer = noiseBuf;
+          wBp.type = "bandpass";
+          wBp.frequency.setValueAtTime(1900, t);
+          wBp.frequency.exponentialRampToValueAtTime(380, t + wDur);
+          wBp.Q.setValueAtTime(1.4, t);
+          wGain.gain.setValueAtTime(0.0001, t);
+          wGain.gain.linearRampToValueAtTime(0.045 + ch * 0.055, t + 0.018);
+          wGain.gain.exponentialRampToValueAtTime(0.0001, t + wDur);
+          wSrc.connect(wBp);
+          wBp.connect(wGain);
+          wGain.connect(pan);
+          wSrc.start(t);
+          wSrc.stop(t + wDur + 0.03);
         }
 
-        if (coordinatesDisplay) {
-          coordinatesDisplay.parentNode.removeChild(coordinatesDisplay);
+        if (onMoon) {
+          playTone(freq * 0.5, 0.07, 0.008, 0.38 + ch * 0.25, pan, t, "triangle");
         }
-      }
-    }
-  },
+        record("release");
+      } catch (_) {}
+    };
 
-  // Initialization function
-  init() {
-    // Remove cursor on touch devices immediately
-    this.utils.removeCursorElementsOnTouch();
-
-    // Cache DOM elements
-    this.cacheDOMElements();
-
-    // Wait for page to load
-    window.addEventListener("load", function () {
-      // Add transition class
-      document.body.classList.add("transition-active");
-
-      // Start with critical elements
-      Portfolio.effects.particles.init();
-      Portfolio.effects.binaryLoading.init();
-
-      // Setup transition
-      Portfolio.setupEnhancedTransition();
-
-      // Initialize UI effects based on device
-      if (!Portfolio.utils.isTouchDevice()) {
-        Portfolio.effects.cursor.init();
-        Portfolio.effects.magnetic.init();
-        Portfolio.effects.textDistortion.init();
-      }
-
-      // Initialize functionality
-      Portfolio.functionality.cryptoDonate.init();
-    });
-  },
-
-  // Cache DOM elements
-  cacheDOMElements() {
-    const elements = this.config.elements;
-    elements.loadingScreen = document.querySelector(".loading");
-    elements.container = document.querySelector(".container");
-    elements.nameText = document.querySelector(".name-text");
-    elements.typingContainer = document.querySelector(".typing-container");
-    elements.subtitle = document.getElementById("subtitle");
-    elements.btnWrapper = document.querySelector(".btn-wrapper");
-
-    // Get hero elements
-    elements.heroElements = [
-      elements.typingContainer,
-      elements.subtitle,
-      elements.btnWrapper,
-    ].filter((el) => el !== null);
-  },
-
-  // Enhanced transition
-  setupEnhancedTransition() {
-    const elements = this.config.elements;
-
-    // Prepare elements for animation
-    this.prepareElementsForAnimation();
-
-    // Start transition sequence
-    setTimeout(() => {
-      // Phase 1: Loading screen exit animation
-      this.animateLoadingScreenExit();
-
-      // Phase 2: Reveal main content
-      setTimeout(() => {
-        this.revealMainContentWithEffects();
-      }, this.config.loading.fadeOutTime * 0.8);
-    }, this.config.loading.duration);
-  },
-
-  // Prepare elements for animation
-  prepareElementsForAnimation() {
-    const elements = this.config.elements;
-
-    // Reset container
-    if (elements.container) {
-      elements.container.style.opacity = "0";
-      elements.container.style.visibility = "visible";
-    }
-
-    // Prepare name text
-    if (elements.nameText) {
-      elements.nameText.style.opacity = "0";
-      elements.nameText.style.transform = "translateY(40px) rotateX(10deg)";
-      elements.nameText.style.filter = "blur(10px)";
-      elements.nameText.style.transition =
-        "opacity 1.2s cubic-bezier(0.16, 1, 0.3, 1), transform 1.2s cubic-bezier(0.16, 1, 0.3, 1), filter 1.2s cubic-bezier(0.16, 1, 0.3, 1)";
-    }
-
-    // Prepare other elements
-    elements.heroElements.forEach((element) => {
-      if (!element) return;
-
-      // Reset animations
-      element.style.animation = "none";
-      element.style.opacity = "0";
-
-      // Set initial states
-      if (element === elements.typingContainer) {
-        element.style.transform = "translateX(30px)";
-        element.style.filter = "blur(5px)";
-      } else if (element === elements.subtitle) {
-        element.style.transform = "translateY(20px) scale(0.95)";
-        element.style.filter = "blur(4px)";
-      } else if (element === elements.btnWrapper) {
-        element.style.transform = "translateY(30px) scale(0.9)";
-      }
-
-      // Clear transitions
-      element.style.transition = "none";
-    });
-  },
-
-  // Loading screen exit animation
-  animateLoadingScreenExit() {
-    const elements = this.config.elements;
-
-    if (elements.loadingScreen) {
-      // Add exit class
-      elements.loadingScreen.classList.add("dramatic-exit");
-
-      // Apply exit transition
-      elements.loadingScreen.style.opacity = "0";
-      elements.loadingScreen.style.transform = "scale(1.05)";
-      elements.loadingScreen.style.filter = "blur(10px)";
-
-      // Accelerate particles during transition
-      if (
-        Portfolio.effects.particles &&
-        Portfolio.effects.particles.particles
-      ) {
-        const originalSpeed = Portfolio.effects.particles.particleSpeed;
-        Portfolio.effects.particles.particleSpeed *= 2;
-
-        // Restore original speed after transition
-        setTimeout(() => {
-          Portfolio.effects.particles.particleSpeed = originalSpeed;
-        }, this.config.loading.fadeOutTime + 1000);
-      }
-    }
-  },
-
-  // Reveal main content
-  revealMainContentWithEffects() {
-    const elements = this.config.elements;
-
-    // Hide loading screen
-    if (elements.loadingScreen) {
-      elements.loadingScreen.style.visibility = "hidden";
-    }
-
-    // Fade in container
-    if (elements.container) {
-      elements.container.style.opacity = "1";
-      elements.container.style.transform = "scale(1)";
-      elements.container.style.transition =
-        "opacity 1s cubic-bezier(0.16, 1, 0.3, 1), transform 1s cubic-bezier(0.16, 1, 0.3, 1)";
-    }
-
-    // Name text reveal
-    if (elements.nameText) {
-      setTimeout(() => {
-        elements.nameText.style.opacity = "1";
-        elements.nameText.style.transform = "translateY(0) rotateX(0)";
-        elements.nameText.style.filter = "blur(0)";
-        elements.nameText.classList.add("revealed");
-
-        // Initialize text distortion
-        if (!Portfolio.utils.isTouchDevice()) {
-          Portfolio.effects.textDistortion.init();
+    const updateSpin = (angSpeed, panNormX) => {
+      if (!ctx || ctx.state !== "running" || muted) {
+        if (ctx && spinNoiseGain) {
+          try {
+            const t = ctx.currentTime;
+            spinNoiseGain.gain.setTargetAtTime(0.0001, t, 0.04);
+            spinOscGain.gain.setTargetAtTime(0.0001, t, 0.04);
+          } catch (_) {}
         }
-      }, 100);
-    }
-
-    // Animate hero elements
-    elements.heroElements.forEach((element, index) => {
-      if (!element) return;
-
-      // Custom transitions for each element
-      if (element === elements.typingContainer) {
-        element.style.transition =
-          "opacity 0.9s cubic-bezier(0.16, 1, 0.3, 1), transform 0.9s cubic-bezier(0.16, 1, 0.3, 1), filter 0.9s cubic-bezier(0.16, 1, 0.3, 1)";
-        setTimeout(() => {
-          element.style.opacity = "1";
-          element.style.transform = "translateX(0)";
-          element.style.filter = "blur(0)";
-
-          // Start typing animation
-          setTimeout(() => Portfolio.effects.typewriter.init(), 300);
-        }, 400 + index * this.config.loading.staggerDelay);
-      } else if (element === elements.subtitle) {
-        element.style.transition =
-          "opacity 1.1s cubic-bezier(0.16, 1, 0.3, 1), transform 1.1s cubic-bezier(0.16, 1, 0.3, 1), filter 1.1s cubic-bezier(0.16, 1, 0.3, 1)";
-        setTimeout(() => {
-          element.style.opacity = "1";
-          element.style.transform = "translateY(0) scale(1)";
-          element.style.filter = "blur(0)";
-
-          // Initialize subtitle animation
-          setTimeout(() => Portfolio.effects.subtitle.init(), 300);
-        }, 700 + index * this.config.loading.staggerDelay);
-      } else if (element === elements.btnWrapper) {
-        element.style.transition =
-          "opacity 0.8s cubic-bezier(0.34, 1.56, 0.64, 1), transform 0.8s cubic-bezier(0.34, 1.56, 0.64, 1)";
-        setTimeout(() => {
-          element.style.opacity = "1";
-          element.style.transform = "translateY(0) scale(1)";
-        }, 1000 + index * this.config.loading.staggerDelay);
+        return;
       }
+
+      const tVal = clamp((angSpeed - 0.35) / 4.2, 0, 1);
+      if (tVal <= 0 && !spinNoise) return;
+
+      try {
+        const t = ctx.currentTime;
+        if (!spinNoise) {
+          spinPan = makePanner(panNormX);
+          spinBp = ctx.createBiquadFilter();
+          spinBp.type = "bandpass";
+          spinBp.Q.setValueAtTime(2.6, t);
+          spinBp.frequency.setValueAtTime(180, t);
+          spinNoiseGain = ctx.createGain();
+          spinNoiseGain.gain.setValueAtTime(0.0001, t);
+          spinNoise = ctx.createBufferSource();
+          spinNoise.buffer = noiseBuf;
+          spinNoise.loop = true;
+          spinNoise.connect(spinBp);
+          spinBp.connect(spinNoiseGain);
+          spinNoiseGain.connect(spinPan);
+
+          spinOsc = ctx.createOscillator();
+          spinOsc.type = "sine";
+          spinOsc.frequency.setValueAtTime(58, t);
+          spinOscGain = ctx.createGain();
+          spinOscGain.gain.setValueAtTime(0.0001, t);
+          spinOsc.connect(spinOscGain);
+          spinOscGain.connect(spinPan);
+
+          spinNoise.start(t);
+          spinOsc.start(t);
+        }
+
+        const nGain = tVal > 0 ? Math.max(0.0001, tVal * tVal * 0.095) : 0.0001;
+        const oGain = tVal > 0 ? Math.max(0.0001, tVal * tVal * 0.045) : 0.0001;
+        spinBp.frequency.setTargetAtTime(180 + tVal * 440, t, 0.045);
+        spinOsc.frequency.setTargetAtTime(58 + tVal * 38, t, 0.045);
+        spinNoiseGain.gain.setTargetAtTime(nGain, t, 0.045);
+        spinOscGain.gain.setTargetAtTime(oGain, t, 0.045);
+        if (spinPan && spinPan.pan) {
+          spinPan.pan.setTargetAtTime(
+            clamp(((panNormX == null ? 0.5 : panNormX) * 2 - 1) * 0.65, -0.7, 0.7),
+            t,
+            0.045
+          );
+        }
+        if (tVal > 0 && nGain > spinPeakGain) {
+          spinPeakGain = nGain;
+        }
+      } catch (_) {}
+    };
+
+    const playHover = (pillIndex) => {
+      if (!ctx || ctx.state !== "running" || muted) return;
+      const now = performance.now();
+      if (now - lastHoverAt < 55) return;
+      lastHoverAt = now;
+      try {
+        const t = ctx.currentTime;
+        const idx = (pillIndex || 0) % 3;
+        const pan = makePanner(0.5, HOVER_PANS[idx]);
+        playTone(HOVER_NOTES[idx], 0.032, 0.003, 0.023, pan, t, "sine");
+
+        const tickSrc = ctx.createBufferSource();
+        const hp = ctx.createBiquadFilter();
+        const tg = ctx.createGain();
+        tickSrc.buffer = noiseBuf;
+        hp.type = "highpass";
+        hp.frequency.setValueAtTime(3200, t);
+        tg.gain.setValueAtTime(0.0001, t);
+        tg.gain.linearRampToValueAtTime(0.022, t + 0.002);
+        tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.016);
+        tickSrc.connect(hp);
+        hp.connect(tg);
+        tg.connect(pan);
+        tickSrc.start(t);
+        tickSrc.stop(t + 0.025);
+        record("hover");
+      } catch (_) {}
+    };
+
+    const playClickUi = () => {
+      const c = ensureContext();
+      if (!c || muted) return;
+      try {
+        const t = c.currentTime;
+        const pan = makePanner(0.5, 0);
+        const osc = c.createOscillator();
+        const g = c.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(420, t);
+        osc.frequency.exponentialRampToValueAtTime(240, t + 0.032);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.055, t + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.032);
+        osc.connect(g);
+        g.connect(pan);
+        osc.start(t);
+        osc.stop(t + 0.045);
+        record("clickUi");
+      } catch (_) {}
+    };
+
+    const playCopy = () => {
+      const c = ensureContext();
+      if (!c || muted) return;
+      try {
+        const t = c.currentTime;
+        const pan = makePanner(0.5, 0);
+        playTone(880, 0.105, 0.006, 0.38, pan, t, "sine");
+        playTone(1318.5, 0.105, 0.006, 0.52, pan, t + 0.068, "sine");
+        record("copy");
+      } catch (_) {}
+    };
+
+    const playToggleOn = () => {
+      const c = ensureContext();
+      if (!c || muted) return;
+      try {
+        const t = c.currentTime;
+        const pan = makePanner(0.5, -0.35);
+        playTone(659.25, 0.07, 0.006, 0.26, pan, t, "sine");
+        playTone(987.77, 0.06, 0.006, 0.26, pan, t + 0.035, "sine");
+        record("toggleOn");
+      } catch (_) {}
+    };
+
+    const silence = () => {
+      stopHold();
+      if (ctx && spinNoiseGain) {
+        try {
+          const t = ctx.currentTime;
+          spinNoiseGain.gain.setTargetAtTime(0.0001, t, 0.02);
+          spinOscGain.gain.setTargetAtTime(0.0001, t, 0.02);
+        } catch (_) {}
+      }
+    };
+
+    const setMuted = (m) => {
+      muted = !!m;
+      try {
+        localStorage.setItem("nexilune_muted", muted ? "1" : "0");
+      } catch (_) {}
+      if (ctx && masterGain) {
+        try {
+          masterGain.gain.setTargetAtTime(
+            muted ? 0.0001 : 0.78,
+            ctx.currentTime,
+            0.02
+          );
+        } catch (_) {}
+      }
+      if (muted) silence();
+    };
+
+    return {
+      isMuted: () => muted,
+      setMuted,
+      startHold,
+      updateHold,
+      stopHold,
+      playChargeLock,
+      playRelease,
+      updateSpin,
+      playHover,
+      playClickUi,
+      playCopy,
+      playToggleOn,
+      silence,
+      getStats: () => ({
+        unlocked: unlocked || !!(ctx && ctx.state === "running"),
+        muted,
+        eventsPlayed,
+        lastEvent,
+        holdLockCount,
+        spinPeakGain,
+      }),
+    };
+  }
+
+  const sound = createSoundEngine();
+
+  function initSoundToggle() {
+    const btn = document.getElementById("soundToggle");
+    if (!btn) return;
+    const sync = () => {
+      const m = sound.isMuted();
+      btn.dataset.muted = m ? "true" : "false";
+      btn.setAttribute("aria-pressed", m ? "true" : "false");
+      btn.setAttribute("aria-label", m ? "Unmute sound" : "Mute sound");
+    };
+    sync();
+    btn.addEventListener("click", () => {
+      const next = !sound.isMuted();
+      sound.setMuted(next);
+      sync();
+      if (!next) sound.playToggleOn();
     });
+  }
 
-    // Apply particle reveal effect
-    this.applyParticleRevealEffect();
+  function initEthCopy() {
+    const btn = document.querySelector(".eth-copy");
+    if (!btn) return;
+    const live = btn.querySelector(".eth-live");
+    let timer = null;
 
-    // Enable scrolling after animations
-    setTimeout(() => {
-      document.body.classList.remove("loading-active");
-      document.body.classList.remove("transition-active");
-    }, this.config.loading.finalDelay + 1500);
-  },
-
-  // Particle effect during reveal
-  applyParticleRevealEffect() {
-    if (!Portfolio.effects.particles || !Portfolio.effects.particles.particles)
-      return;
-
-    Portfolio.effects.particles.particles.forEach((particle, index) => {
-      const originalSize = particle.size;
-      const originalAlpha = particle.alpha;
-
-      setTimeout(() => {
-        particle.size *= 1.8;
-        particle.alpha = Math.min(1, particle.alpha * 2);
-
-        setTimeout(() => {
-          particle.size = originalSize;
-          particle.alpha = originalAlpha;
-        }, 800);
-      }, (index % 10) * 30);
-    });
-  },
-
-  // Legacy transition method
-  setupLoadingTransition() {
-    this.setupEnhancedTransition();
-  },
-
-  // Visual and interactive effects
-  effects: {
-    // Cursor effect
-    cursor: {
-      mouseX: 0,
-      mouseY: 0,
-      dotX: 0,
-      dotY: 0,
-
-      init() {
-        const cursorDot = document.querySelector(".cursor-dot");
-        const coordinatesDisplay = document.querySelector(
-          ".cursor-coordinates"
+    const showCopied = () => {
+      btn.dataset.copied = "true";
+      if (live) live.textContent = "Ethereum address copied";
+      sound.playCopy();
+      if (injectShockwave) {
+        const r = btn.getBoundingClientRect();
+        injectShockwave(
+          (r.left + r.width / 2) / Math.max(window.innerWidth, 1),
+          1 - (r.top + r.height / 2) / Math.max(window.innerHeight, 1),
+          0.72
         );
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        delete btn.dataset.copied;
+        if (live) live.textContent = "";
+      }, 2000);
+    };
 
-        if (!cursorDot) return;
+    const fallbackCopy = (text) => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.setAttribute("aria-hidden", "true");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      ta.style.top = "0";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        showCopied();
+      } catch (_) {}
+      document.body.removeChild(ta);
+    };
 
-        // Skip coordinate display setup on touch devices
-        if (Portfolio.utils.isTouchDevice()) {
-          if (coordinatesDisplay) {
-            coordinatesDisplay.style.display = "none";
+    btn.addEventListener("click", () => {
+      const address = btn.getAttribute("data-address");
+      if (!address) return;
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard
+          .writeText(address)
+          .then(showCopied)
+          .catch(() => fallbackCopy(address));
+      } else {
+        fallbackCopy(address);
+      }
+    });
+  }
+
+  function initNavDock() {
+    const dock = document.querySelector("[data-nav-dock]");
+    if (!dock) return;
+    const glide = dock.querySelector(".nav-glide");
+    const items = dock.querySelectorAll("[data-nav-item]");
+    if (!glide || !items.length) return;
+
+    let activeItem = null;
+
+    const moveGlide = (item) => {
+      const parent = glide.offsetParent || dock;
+      const parentRect = parent.getBoundingClientRect();
+      const itemRect = item.getBoundingClientRect();
+      const cs = getComputedStyle(glide);
+      const baseLeft = parseFloat(cs.left) || 0;
+      const baseTop = parseFloat(cs.top) || 0;
+      const x = itemRect.left - parentRect.left - parent.clientLeft - baseLeft;
+      const y = itemRect.top - parentRect.top - parent.clientTop - baseTop;
+      const w = itemRect.width;
+      const h = itemRect.height;
+      if (w <= 0 || h <= 0) return;
+      glide.style.width = w + "px";
+      glide.style.height = h + "px";
+      glide.style.transform = "translate3d(" + x + "px," + y + "px,0)";
+      glide.style.opacity = "1";
+      activeItem = item;
+    };
+
+    const hideGlide = () => {
+      activeItem = null;
+      glide.style.opacity = "0";
+    };
+
+    items.forEach((item) => {
+      item.addEventListener("pointerenter", (e) => {
+        if (e.pointerType === "touch") return;
+        moveGlide(item);
+      });
+      item.addEventListener("focus", () => {
+        moveGlide(item);
+      });
+    });
+
+    if (!isTouch && !reducedMotion) {
+      dock.addEventListener("pointermove", (e) => {
+        const r = dock.getBoundingClientRect();
+        dock.style.setProperty("--dx", e.clientX - r.left + "px");
+        dock.style.setProperty("--dy", e.clientY - r.top + "px");
+      });
+    }
+
+    dock.addEventListener("pointerleave", hideGlide);
+    dock.addEventListener("focusout", (e) => {
+      if (!e.relatedTarget || !dock.contains(e.relatedTarget)) {
+        hideGlide();
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      if (activeItem) moveGlide(activeItem);
+    });
+  }
+
+  function initQuietChrome() {
+    const wrap = document.getElementById("wordmarkWrap");
+    const coords = document.getElementById("coords");
+    const rimPills = document.querySelectorAll("[data-rim]");
+
+    if (!isTouch && !reducedMotion) {
+      if (wrap) {
+        wrap.addEventListener("pointermove", (e) => {
+          const rect = wrap.getBoundingClientRect();
+          wrap.style.setProperty("--bx", e.clientX - rect.left + "px");
+        });
+      }
+
+      rimPills.forEach((pill, idx) => {
+        if (!isTouch && !reducedMotion) {
+          pill.addEventListener("pointerenter", () => sound.playHover(idx));
+        }
+        pill.addEventListener("pointermove", (e) => {
+          const rect = pill.getBoundingClientRect();
+          pill.style.setProperty("--mx", e.clientX - rect.left + "px");
+          pill.style.setProperty("--my", e.clientY - rect.top + "px");
+        });
+      });
+
+      if (coords) {
+        window.addEventListener("pointermove", (e) => {
+          const px = String(Math.round(e.clientX)).padStart(4, "0");
+          const py = String(Math.round(e.clientY)).padStart(4, "0");
+          coords.textContent = `X ${px}  Y ${py}`;
+        });
+      }
+    }
+
+    rimPills.forEach((pill) => {
+      if (!pill.classList.contains("eth-copy")) {
+        pill.addEventListener("click", () => sound.playClickUi());
+      }
+    });
+  }
+
+  function initWebGLParticleMoon() {
+    const canvas = document.getElementById("space-gl");
+    const anchor = document.getElementById("moonAnchor");
+    if (!canvas || !anchor) return;
+
+    const gl = canvas.getContext("webgl", {
+      antialias: true,
+      alpha: false,
+      powerPreference: "high-performance",
+    });
+    if (!gl) return;
+
+    const bgVertSrc = `
+      attribute vec2 a_pos;
+      void main() {
+        gl_Position = vec4(a_pos, 0.0, 1.0);
+      }
+    `;
+
+    const bgFragSrc = `
+      precision highp float;
+      uniform vec2 u_res;
+      uniform float u_aspect;
+      uniform vec2 u_center;
+      uniform float u_ndcRadius;
+      uniform float u_intro;
+      uniform float u_introScale;
+      uniform float u_time;
+      uniform vec3 u_lightDir;
+      uniform vec2 u_pointer;
+      uniform float u_ptrActive;
+      uniform vec4 u_rip0;
+      uniform vec4 u_rip1;
+      uniform vec4 u_rip2;
+      uniform vec4 u_rip3;
+      uniform vec4 u_hold;
+
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash(i);
+        float b = hash(i + vec2(1.0, 0.0));
+        float c = hash(i + vec2(0.0, 1.0));
+        float d = hash(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        mat2 m = mat2(0.80, -0.60, 0.60, 0.80);
+        for (int i = 0; i < 3; i++) {
+          v += a * vnoise(p);
+          p = m * p * 2.03 + vec2(13.1, 7.7);
+          a *= 0.5;
+        }
+        return v;
+      }
+
+      vec2 ripWarp(vec4 rip, vec2 pAspect) {
+        if (rip.w <= 0.001) return vec2(0.0);
+        vec2 toRip = pAspect - vec2((rip.x * 2.0 - 1.0) * u_aspect, rip.y * 2.0 - 1.0);
+        float ripDist = length(toRip);
+        float delta = ripDist - rip.z;
+        return -normalize(toRip + vec2(0.0001)) * exp(-pow(delta / 0.10, 2.0)) * min(rip.w, 1.8) * 0.17;
+      }
+
+      float ripLight(vec4 rip, vec2 pAspect, float mistCrest) {
+        if (rip.w <= 0.001) return 0.0;
+        vec2 toRip = pAspect - vec2((rip.x * 2.0 - 1.0) * u_aspect, rip.y * 2.0 - 1.0);
+        float ripDist = length(toRip);
+        float delta = ripDist - rip.z;
+        float spark = exp(-ripDist * ripDist * 26.0) * exp(-rip.z * 4.5) * 0.32;
+        float crest = exp(-pow(delta / 0.028, 2.0)) * (0.68 + 0.32 * mistCrest) * 0.185;
+        float echo = exp(-pow((delta + 0.095) / 0.048, 2.0)) * (0.55 + 0.45 * mistCrest) * 0.082;
+        float trail = exp(-pow((delta + 0.065) / 0.17, 2.0)) * (0.40 + 0.60 * mistCrest) * 0.048;
+        return (spark + crest + echo + trail) * rip.w;
+      }
+
+      void main() {
+        vec2 ndc = (gl_FragCoord.xy / u_res) * 2.0 - 1.0;
+        vec2 pAspect = vec2(ndc.x * u_aspect, ndc.y);
+        vec2 d = vec2((ndc.x - u_center.x) * u_aspect, ndc.y - u_center.y) / max(u_ndcRadius * u_introScale, 0.001);
+        // Perspective silhouette of unit sphere from camera D = 4.0 is ~1.033
+        vec2 ds = d / 1.033;
+        float r = length(ds);
+
+        vec2 light2d = normalize(u_lightDir.xy + vec2(0.0001));
+        vec2 dir2d = normalize(ds + vec2(0.0001));
+        float crescentBias = clamp(dot(dir2d, light2d) * 0.5 + 0.5, 0.0, 1.0);
+        float crescentFocus = pow(crescentBias, 1.35);
+
+        // Obsidian shadow core & world-space solar Fresnel limb rim-light
+        float inside = 1.0 - smoothstep(0.985, 1.015, r);
+        float nz = sqrt(max(0.0, 1.0 - min(r * r, 1.0)));
+        vec3 surfN = vec3(ds, nz);
+        float ndotl = max(dot(surfN, u_lightDir), 0.0);
+
+        float fresnel = pow(1.0 - nz, 3.8);
+        float rimIn = fresnel * (0.08 + 0.36 * crescentFocus) * smoothstep(0.54, 0.995, r) * inside;
+        float coreScatter = pow(ndotl, 2.0) * 0.032 * inside;
+        float earthshine = 0.014 * inside * (0.55 + 0.45 * (1.0 - r * 0.5));
+
+        // Wide ambient lunar light falloff + crisp silver crescent corona
+        float wideHalo = exp(-max(r - 0.94, 0.0) * 2.5) * (0.048 + 0.095 * crescentFocus) * smoothstep(0.90, 1.12, r);
+        float corona = exp(-max(r - 1.0, 0.0) * 11.5) * (0.032 + 0.24 * crescentFocus) * smoothstep(0.96, 1.005, r);
+
+        // Full-horizon slow-drifting domain-warped titanium mist with pointer, hold & ripple swirl (strictly R <= G <= B)
+        vec2 ptrAspect = vec2((u_pointer.x * 2.0 - 1.0) * u_aspect, u_pointer.y * 2.0 - 1.0);
+        vec2 toPtr = pAspect - ptrAspect;
+        float distPtr2 = dot(toPtr, toPtr);
+        float ptrInf = exp(-distPtr2 * 2.6) * u_ptrActive;
+
+        float tDrift = u_time * 0.045;
+        vec2 pNoise = pAspect * 0.82;
+        vec2 pWarped = pNoise - toPtr * ptrInf * 0.16;
+        float holdCore = 0.0;
+        float holdVis = u_hold.z;
+        float hc = u_hold.w;
+        if (holdVis > 0.001) {
+          vec2 holdAspect = vec2((u_hold.x * 2.0 - 1.0) * u_aspect, u_hold.y * 2.0 - 1.0);
+          vec2 toHold = pAspect - holdAspect;
+          float holdDist2 = dot(toHold, toHold);
+          float holdDist = sqrt(holdDist2);
+          float pullFalloff = mix(14.0, 5.2, hc);
+          pWarped += normalize(toHold + vec2(0.0001)) * exp(-holdDist2 * pullFalloff) * holdVis * (0.09 + 0.24 * hc);
+          float coreTight = mix(58.0, 26.0, hc);
+          float coreGlow = exp(-holdDist2 * coreTight) * (0.14 + 0.34 * hc);
+          float ringRad = mix(0.24, 0.065, hc);
+          float ringW = mix(0.036, 0.014, hc);
+          float chargeRing = exp(-pow((holdDist - ringRad) / ringW, 2.0)) * smoothstep(0.05, 0.25, hc) * (0.06 + 0.14 * hc);
+          holdCore = (coreGlow + chargeRing) * holdVis * (1.0 - inside * 0.55);
+        }
+        pWarped += ripWarp(u_rip0, pAspect) + ripWarp(u_rip1, pAspect) + ripWarp(u_rip2, pAspect) + ripWarp(u_rip3, pAspect);
+        vec2 q = vec2(
+          fbm(pWarped + vec2(tDrift, -tDrift * 0.6)),
+          fbm(pWarped + vec2(-tDrift * 0.7, tDrift * 0.9) + vec2(5.2, 1.3))
+        );
+        float mistNoise = fbm(pWarped * 1.25 + q * 0.85 + vec2(tDrift * 0.35, 0.0));
+        float mistCrest = smoothstep(0.46, 0.86, mistNoise);
+
+        vec2 moonAspect = vec2(u_center.x * u_aspect, u_center.y);
+        float horizonBand = exp(-pow(pAspect.y - moonAspect.y * 0.6, 2.0) * 1.15);
+        float radialMoon = exp(-dot(pAspect - moonAspect, pAspect - moonAspect) * 0.42);
+        float mist = mistCrest * (0.28 + 0.44 * horizonBand + 0.22 * radialMoon) * (1.0 - inside * 0.86);
+        float wideAmbient = radialMoon * 0.006 * u_intro * (1.0 - inside * 0.85);
+
+        // Mist-revealing pointer sheen in cool titanium
+        float ptrReveal = exp(-distPtr2 * 3.4) * 0.052 * u_ptrActive * u_intro * (0.25 + 0.75 * mistCrest) * (1.0 - inside * 0.65);
+
+        // Double-harmonic liquid mercury ripple wave + localized wavefront rim glint
+        float rawRip =
+          ripLight(u_rip0, pAspect, mistCrest) +
+          ripLight(u_rip1, pAspect, mistCrest) +
+          ripLight(u_rip2, pAspect, mistCrest) +
+          ripLight(u_rip3, pAspect, mistCrest);
+        float ripLightSum = rawRip * (1.0 - inside * 0.78);
+        float limbMask = fresnel * smoothstep(0.58, 1.0, r) * inside;
+        float ripRimGlint = min(rawRip, 0.45) * (limbMask * 0.85 + corona * 1.35);
+
+        vec3 baseVoid = vec3(0.007, 0.008, 0.011);
+        vec3 obsidianCore = vec3(0.004, 0.005, 0.008);
+        vec3 mistTint = vec3(0.058, 0.069, 0.089);
+        float vig = 1.0 - smoothstep(0.45, 1.45, length(ndc)) * 0.45;
+
+        vec3 bgCol = mix(baseVoid, obsidianCore, inside * 0.88);
+        bgCol = (bgCol + mistTint * mist * u_intro + vec3(0.45, 0.52, 0.64) * wideAmbient) * vig;
+        bgCol += vec3(0.722, 0.776, 0.863) * ptrReveal;
+
+        vec3 titanium = vec3(0.722, 0.776, 0.863);
+        vec3 white = vec3(1.0, 1.0, 1.0);
+        vec3 glowCol = mix(titanium, white, clamp(rimIn * 2.2 + crescentFocus * 0.35, 0.0, 1.0));
+
+        float totalLum = (earthshine + coreScatter + rimIn + corona + wideHalo) * u_intro;
+        vec3 col = bgCol + glowCol * totalLum + titanium * ripLightSum + mix(titanium, white, 0.45) * ripRimGlint + vec3(0.863, 0.894, 0.941) * holdCore;
+
+        // 24fps filmic dithering grain
+        float frame24 = floor(u_time * 24.0);
+        float grain = (hash(gl_FragCoord.xy + vec2(frame24 * 17.31, frame24 * 9.17)) - 0.5) * 0.0065;
+        gl_FragColor = vec4(clamp(col + grain, 0.0, 1.0), 1.0);
+      }
+    `;
+
+    const ptVertSrc = `
+      precision highp float;
+      attribute vec3 a_pos;
+      attribute float a_size;
+      attribute float a_alpha;
+      attribute float a_tone;
+      attribute float a_bokeh;
+      uniform vec2 u_center;
+      uniform float u_aspect;
+      uniform float u_ndcRadius;
+      uniform float u_introScale;
+      uniform float u_introAlpha;
+      uniform float u_dpr;
+      varying float v_alpha;
+      varying float v_tone;
+      varying float v_bokeh;
+
+      void main() {
+        float camD = 4.0;
+        float dist = camD - a_pos.z;
+        float persp = camD / max(dist, 0.6);
+        vec2 offset = vec2(a_pos.x * persp / u_aspect, a_pos.y * persp) * u_ndcRadius * u_introScale;
+        gl_Position = vec4(u_center + offset, clamp(-a_pos.z * 0.25, -0.99, 0.99), 1.0);
+        gl_PointSize = clamp(a_size * persp * u_dpr, 1.2, 13.0);
+        v_alpha = a_alpha * u_introAlpha;
+        v_tone = a_tone;
+        v_bokeh = a_bokeh;
+      }
+    `;
+
+    const ptFragSrc = `
+      precision highp float;
+      varying float v_alpha;
+      varying float v_tone;
+      varying float v_bokeh;
+
+      void main() {
+        vec2 d = gl_PointCoord - vec2(0.5);
+        float r2 = dot(d, d);
+        if (r2 > 0.25) discard;
+        float r = sqrt(r2) * 2.0;
+        float core = exp(-r * r * mix(6.8, 2.8, v_bokeh));
+        float halo = pow(1.0 - r, mix(2.2, 1.4, v_bokeh)) * mix(0.42, 0.56, v_bokeh);
+        float intensity = clamp(core + halo, 0.0, 1.0);
+        vec3 titanium = vec3(0.722, 0.776, 0.863);
+        vec3 crispWhite = vec3(1.0, 1.0, 1.0);
+        vec3 col = mix(titanium, crispWhite, clamp(v_tone, 0.0, 1.0));
+        gl_FragColor = vec4(col, intensity * v_alpha);
+      }
+    `;
+
+    const lineVertSrc = `
+      precision highp float;
+      attribute vec3 a_pos;
+      attribute float a_alpha;
+      uniform vec2 u_center;
+      uniform float u_aspect;
+      uniform float u_ndcRadius;
+      uniform float u_introScale;
+      uniform float u_introAlpha;
+      varying float v_alpha;
+      varying float v_depth;
+
+      void main() {
+        float camD = 4.0;
+        float dist = camD - a_pos.z;
+        float persp = camD / max(dist, 0.6);
+        vec2 offset = vec2(a_pos.x * persp / u_aspect, a_pos.y * persp) * u_ndcRadius * u_introScale;
+        gl_Position = vec4(u_center + offset, clamp(-a_pos.z * 0.25, -0.99, 0.99), 1.0);
+        v_alpha = a_alpha * u_introAlpha;
+        v_depth = clamp((a_pos.z + 1.5) / 3.0, 0.0, 1.0);
+      }
+    `;
+
+    const lineFragSrc = `
+      precision highp float;
+      varying float v_alpha;
+      varying float v_depth;
+
+      void main() {
+        vec3 backTi = vec3(0.722, 0.776, 0.863);
+        vec3 frontTi = vec3(0.863, 0.894, 0.941);
+        vec3 col = mix(backTi, frontTi, v_depth);
+        gl_FragColor = vec4(col, v_alpha);
+      }
+    `;
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        console.error(gl.getShaderInfoLog(sh));
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+
+    function link(vsSrc, fsSrc) {
+      const vs = compile(gl.VERTEX_SHADER, vsSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+      if (!vs || !fs) return null;
+      const p = gl.createProgram();
+      gl.attachShader(p, vs);
+      gl.attachShader(p, fs);
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        console.error(gl.getProgramInfoLog(p));
+        return null;
+      }
+      return p;
+    }
+
+    const bgProg = link(bgVertSrc, bgFragSrc);
+    const ptProg = link(ptVertSrc, ptFragSrc);
+    const lineProg = link(lineVertSrc, lineFragSrc);
+    if (!bgProg || !ptProg || !lineProg) return;
+
+    const isMobile = window.innerWidth < 768;
+    const STAR_COUNT = isMobile ? 240 : 520;
+    const SPHERE_COUNT = isMobile ? 1700 : 3800;
+    const RING_COUNT = isMobile ? 520 : 1250;
+    const MOON_COUNT = SPHERE_COUNT + RING_COUNT;
+    const TOTAL = STAR_COUNT + MOON_COUNT;
+    const BURST_COUNT = 220;
+    const CAM_D = 4.0;
+
+    // Stars [0..STAR_COUNT-1], Sphere [STAR_COUNT..STAR_COUNT+SPHERE_COUNT-1], Rings [..TOTAL-1]
+    const basePos = new Float32Array(TOTAL * 3);
+    const starNormX = new Float32Array(STAR_COUNT);
+    const offPos = new Float32Array(TOTAL * 3);
+    const offVel = new Float32Array(TOTAL * 3);
+    const sphereNormals = new Float32Array(SPHERE_COUNT * 3);
+    const mariaMod = new Float32Array(SPHERE_COUNT);
+    const sizeRand = new Float32Array(SPHERE_COUNT);
+    const baseAlpha = new Float32Array(TOTAL);
+    const sizes = new Float32Array(TOTAL);
+    const kind = new Uint8Array(TOTAL); // 0=star, 1=sphere, 2=ring
+
+    // Liquid-silver micro-starburst particle pool (zero GC)
+    const bPosX = new Float32Array(BURST_COUNT);
+    const bPosY = new Float32Array(BURST_COUNT);
+    const bVelX = new Float32Array(BURST_COUNT);
+    const bVelY = new Float32Array(BURST_COUNT);
+    const bAge = new Float32Array(BURST_COUNT);
+    const bLife = new Float32Array(BURST_COUNT);
+    const bSize = new Float32Array(BURST_COUNT);
+    const bTone = new Float32Array(BURST_COUNT);
+    const bBokeh = new Float32Array(BURST_COUNT);
+    const bCurl = new Float32Array(BURST_COUNT);
+    const bPhase = new Float32Array(BURST_COUNT);
+    let burstCursor = 0;
+
+    // Orbital ring particle parameters for differential Keplerian velocity
+    const ringRad = new Float32Array(RING_COUNT);
+    const ringAng0 = new Float32Array(RING_COUNT);
+    const ringY0 = new Float32Array(RING_COUNT);
+    const ringSpeed = new Float32Array(RING_COUNT);
+    const ringIdx = new Uint8Array(RING_COUNT);
+
+    // Stride 7 floats (28 bytes): x, y, z, size, alpha, tone, bokeh
+    const ptData = new Float32Array((TOTAL + BURST_COUNT) * 7);
+
+    // Fixed world-space crescent light direction (upper & upper-right crown)
+    const lx = 0.44,
+      ly = 0.64,
+      lz = 0.63;
+    const lNorm = Math.hypot(lx, ly, lz);
+    const sx = lx / lNorm,
+      sy = ly / lNorm,
+      sz = lz / lNorm;
+
+    const sphereR = 1.0;
+    const ringConfigs = [
+      { rad: sphereR * 1.28, tiltX: 0.36, tiltZ: -0.40, alpha: 0.26 },
+      { rad: sphereR * 1.48, tiltX: -0.42, tiltZ: 0.22, alpha: 0.12 },
+    ];
+    const ringTilts = ringConfigs.map((rc) => ({
+      cxR: Math.cos(rc.tiltX),
+      sxR: Math.sin(rc.tiltX),
+      czR: Math.cos(rc.tiltZ),
+      szR: Math.sin(rc.tiltZ),
+    }));
+
+    let seed = 9187;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+
+    for (let i = 0; i < TOTAL; i++) {
+      const i3 = i * 3;
+      let bx = 0,
+        by = 0,
+        bz = 0;
+
+      if (i < STAR_COUNT) {
+        kind[i] = 0;
+        starNormX[i] = (rand() - 0.5) * 2.24;
+        bx = starNormX[i] * 1.6;
+        by = (rand() - 0.5) * 2.3;
+        bz = (rand() - 0.5) * 1.6;
+        baseAlpha[i] = 0.18 + rand() * 0.34;
+        sizes[i] = 1.2 + rand() * 1.55;
+      } else if (i < STAR_COUNT + SPHERE_COUNT) {
+        const si = i - STAR_COUNT;
+        const si3 = si * 3;
+        kind[i] = 1;
+        const y = 1 - (si / (SPHERE_COUNT - 1)) * 2;
+        const r = Math.sqrt(Math.max(0, 1 - y * y));
+        const theta = goldenAngle * si;
+        const x = Math.cos(theta) * r;
+        const z = Math.sin(theta) * r;
+
+        sphereNormals[si3] = x;
+        sphereNormals[si3 + 1] = y;
+        sphereNormals[si3 + 2] = z;
+
+        const maria =
+          Math.sin(x * 3.9 + y * 2.2) * Math.cos(z * 3.6 - x * 1.3) +
+          0.32 * Math.sin(y * 6.8 - z * 5.2);
+        mariaMod[si] = maria > 0.25 ? 0.72 : maria < -0.32 ? 1.08 : 0.96;
+        sizeRand[si] = rand() > 0.89 ? 1.35 : rand() * 0.4;
+
+        const radScale = sphereR * (0.986 + 0.026 * rand());
+        bx = x * radScale;
+        by = y * radScale;
+        bz = z * radScale;
+
+        const dot = x * sx + y * sy + z * sz;
+        const lit = Math.max(0, dot);
+        const rim = Math.pow(1 - Math.abs(z), 2.3) * 0.24;
+        const backOcc = 0.02 + 0.98 * smoothstep(-0.36, 0.06, bz);
+        baseAlpha[i] =
+          Math.min(
+            1.0,
+            (0.11 + 0.94 * Math.pow(lit, 0.72) + rim * 1.45) * mariaMod[si]
+          ) * backOcc;
+        sizes[i] = 1.9 + lit * 2.5 + sizeRand[si];
+      } else {
+        const ri = i - STAR_COUNT - SPHERE_COUNT;
+        kind[i] = 2;
+        const which = ri < RING_COUNT * 0.65 ? 0 : 1;
+        const rc = ringConfigs[which];
+        const rt = ringTilts[which];
+        const a = rand() * Math.PI * 2;
+        const spread = which === 0 ? 0.22 : 0.28;
+        const rr = rc.rad + (rand() - 0.5) * spread;
+        const ry0 = (rand() - 0.5) * (which === 0 ? 0.042 : 0.062);
+
+        ringRad[ri] = rr;
+        ringAng0[ri] = a;
+        ringY0[ri] = ry0;
+        ringIdx[ri] = which;
+        // Differential Keplerian orbital velocity (inner faster, outer slower)
+        ringSpeed[ri] = 0.24 * Math.pow(1.28 / rr, 1.5) * (0.93 + 0.14 * rand());
+
+        const rx0 = Math.cos(a) * rr;
+        const rz0 = Math.sin(a) * rr;
+        const ty = ry0 * rt.cxR - rz0 * rt.sxR;
+        const tz = ry0 * rt.sxR + rz0 * rt.cxR;
+        bx = rx0 * rt.czR - ty * rt.szR;
+        by = rx0 * rt.szR + ty * rt.czR;
+        bz = tz;
+
+        baseAlpha[i] =
+          (which === 0 ? 0.26 : 0.16) + rand() * (which === 0 ? 0.52 : 0.36);
+        sizes[i] = 1.35 + rand() * 1.75;
+      }
+
+      basePos[i3] = bx;
+      basePos[i3 + 1] = by;
+      basePos[i3 + 2] = bz;
+    }
+
+    const bgBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, bgBuf);
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+      gl.STATIC_DRAW
+    );
+
+    const ptBuf = gl.createBuffer();
+    const lineBuf = gl.createBuffer();
+    const RING_SEGS = 128;
+    const lineData = new Float32Array(RING_SEGS * 2 * 2 * 4);
+
+    const bgLoc = {
+      pos: gl.getAttribLocation(bgProg, "a_pos"),
+      res: gl.getUniformLocation(bgProg, "u_res"),
+      aspect: gl.getUniformLocation(bgProg, "u_aspect"),
+      center: gl.getUniformLocation(bgProg, "u_center"),
+      ndcRadius: gl.getUniformLocation(bgProg, "u_ndcRadius"),
+      intro: gl.getUniformLocation(bgProg, "u_intro"),
+      introScale: gl.getUniformLocation(bgProg, "u_introScale"),
+      time: gl.getUniformLocation(bgProg, "u_time"),
+      lightDir: gl.getUniformLocation(bgProg, "u_lightDir"),
+      pointer: gl.getUniformLocation(bgProg, "u_pointer"),
+      ptrActive: gl.getUniformLocation(bgProg, "u_ptrActive"),
+      rip0: gl.getUniformLocation(bgProg, "u_rip0"),
+      rip1: gl.getUniformLocation(bgProg, "u_rip1"),
+      rip2: gl.getUniformLocation(bgProg, "u_rip2"),
+      rip3: gl.getUniformLocation(bgProg, "u_rip3"),
+      hold: gl.getUniformLocation(bgProg, "u_hold"),
+    };
+
+    const ptLoc = {
+      pos: gl.getAttribLocation(ptProg, "a_pos"),
+      size: gl.getAttribLocation(ptProg, "a_size"),
+      alpha: gl.getAttribLocation(ptProg, "a_alpha"),
+      tone: gl.getAttribLocation(ptProg, "a_tone"),
+      bokeh: gl.getAttribLocation(ptProg, "a_bokeh"),
+      center: gl.getUniformLocation(ptProg, "u_center"),
+      aspect: gl.getUniformLocation(ptProg, "u_aspect"),
+      ndcRadius: gl.getUniformLocation(ptProg, "u_ndcRadius"),
+      introScale: gl.getUniformLocation(ptProg, "u_introScale"),
+      introAlpha: gl.getUniformLocation(ptProg, "u_introAlpha"),
+      dpr: gl.getUniformLocation(ptProg, "u_dpr"),
+    };
+
+    const lnLoc = {
+      pos: gl.getAttribLocation(lineProg, "a_pos"),
+      alpha: gl.getAttribLocation(lineProg, "a_alpha"),
+      center: gl.getUniformLocation(lineProg, "u_center"),
+      aspect: gl.getUniformLocation(lineProg, "u_aspect"),
+      ndcRadius: gl.getUniformLocation(lineProg, "u_ndcRadius"),
+      introScale: gl.getUniformLocation(lineProg, "u_introScale"),
+      introAlpha: gl.getUniformLocation(lineProg, "u_introAlpha"),
+    };
+
+    let dpr = 1;
+    let aspect = 16 / 9;
+    let centerNdcX = 0.4;
+    let centerNdcY = 0;
+    let ndcRadius = 0.3;
+
+    let pointerNormX = 0.65;
+    let pointerNormY = 0.52;
+    let smoothPtrX = 0.65;
+    let smoothPtrY = 0.52;
+    let prevSmoothPtrX = 0.65;
+    let prevSmoothPtrY = 0.52;
+    let ptrVelX = 0;
+    let ptrVelY = 0;
+    let smoothPtrActive = 0;
+    let pointerActive = false;
+
+    // Accumulated simulation & intro time (zero wall-clock jump on tab resume)
+    let simTime = reducedMotion ? 2.0 : 0;
+    let introTime = reducedMotion ? 1.0 : 0;
+    let lastRotY = 0;
+    let lastRotX = 0;
+
+    // Decoupled drag-to-spin rotational inertia state
+    let isPointerDown = false;
+    let isDragging = false;
+    let downX = 0;
+    let downY = 0;
+    let lastDragX = 0;
+    let lastDragY = 0;
+    let lastDragTime = 0;
+    let targetDragY = 0;
+    let targetDragX = 0;
+    let dragOffsetY = 0;
+    let dragOffsetX = 0;
+    let dragVelY = 0;
+    let dragVelX = 0;
+    let dragBlend = 0;
+    let parallaxY = reducedMotion ? (smoothPtrX - 0.5) * 0.22 : 0;
+    let parallaxX = reducedMotion ? (smoothPtrY - 0.5) * 0.15 : 0;
+    const DRAG_THRESHOLD = 5;
+
+    const MAX_HOLD_SEC = 1.5;
+    const shockwaves = [];
+    let holdActive = false;
+    let holdX = 0.5;
+    let holdY = 0.5;
+    let holdTime = 0;
+    let holdCharge = 0;
+    let holdStrength = 0;
+    let holdLockFired = false;
+    let lastClickTime = 0;
+    let clickCombo = 0;
+
+    window.__moonState = () => ({
+      simTime,
+      rotY: lastRotY,
+      rotX: lastRotX,
+      isDragging,
+      dragVelY,
+      dragVelX,
+      holdTime,
+      holdCharge,
+      activeWaves: shockwaves.map((s) => ({
+        rad: s.rad,
+        maxRad: s.maxRad,
+        strength: s.strength,
+        charge: s.charge,
+        env: s.env,
+      })),
+      sound: sound.getStats(),
+    });
+
+    injectShockwave = (nx, ny, strength, charge = 0) => {
+      if (reducedMotion) return;
+      const ch = clamp(charge || 0, 0, 1);
+      const st = strength || 1.0;
+      const baseMaxRad = Math.max(2.35, Math.hypot(aspect, 1.0) * 1.38);
+      if (shockwaves.length >= 4) shockwaves.shift();
+      shockwaves.push({
+        x: nx,
+        y: ny,
+        age: 0,
+        duration: 2.15 + ch * 0.55,
+        maxRad: baseMaxRad * (1.0 + ch * 0.35),
+        rad: 0.015,
+        env: 0,
+        strength: st,
+        charge: ch,
+      });
+
+      const count = Math.round(
+        28 + ch * 44 + Math.min(12, Math.max(0, st - 1.0 - ch * 1.15) * 32)
+      );
+      const spanScale = Math.max(1.0, Math.hypot(aspect, 1.0) / 1.85);
+      const spdMul = (0.88 + st * 0.12) * (1.0 + ch * 0.36);
+      const ox = (nx * 2 - 1) * aspect;
+      const oy = ny * 2 - 1;
+      for (let i = 0; i < count; i++) {
+        const idx = burstCursor;
+        burstCursor = (burstCursor + 1) % BURST_COUNT;
+        const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+        const isSpark = i % 5 < 3;
+        const spd = isSpark
+          ? (0.62 + Math.random() * 1.18) * spanScale * spdMul
+          : (0.24 + Math.random() * 0.56) * spanScale * spdMul;
+
+        bPosX[idx] = ox;
+        bPosY[idx] = oy;
+        bVelX[idx] = Math.cos(ang) * spd;
+        bVelY[idx] = Math.sin(ang) * spd;
+        bAge[idx] = 0;
+        bLife[idx] =
+          (isSpark
+            ? 1.05 + Math.random() * 0.65
+            : 1.25 + Math.random() * 0.7) +
+          ch * 0.45;
+        bSize[idx] =
+          (isSpark
+            ? 1.8 + Math.random() * 2.0
+            : 2.6 + Math.random() * 2.8) *
+          (1.0 + ch * 0.28);
+        bTone[idx] = isSpark
+          ? 0.75 + Math.random() * 0.25
+          : 0.35 + Math.random() * 0.45;
+        bBokeh[idx] = isSpark
+          ? 0.04 + Math.random() * 0.14
+          : 0.55 + Math.random() * 0.33;
+        bCurl[idx] =
+          (Math.random() < 0.5 ? -1 : 1) *
+          (isSpark
+            ? 0.38 + Math.random() * 0.47
+            : 0.18 + Math.random() * 0.24);
+        bPhase[idx] = Math.random() * Math.PI * 2;
+      }
+    };
+
+    function measureAnchor() {
+      const w = Math.max(window.innerWidth, 1);
+      const h = Math.max(window.innerHeight, 1);
+      const rect = anchor.getBoundingClientRect();
+      const size = Math.max(rect.width, 160);
+      centerNdcX = ((rect.left + rect.width / 2) / w) * 2 - 1;
+      centerNdcY = 1 - ((rect.top + rect.height / 2) / h) * 2;
+      // Monumental centered scale filling #moonAnchor without clipping orbital rings
+      ndcRadius = size / h / 1.24;
+    }
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const w = Math.max(1, Math.round(window.innerWidth * dpr));
+      const h = Math.max(1, Math.round(window.innerHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        gl.viewport(0, 0, w, h);
+      }
+      aspect = w / h;
+      const starSpanX = Math.max(aspect, 1.15) * 1.12;
+      for (let i = 0; i < STAR_COUNT; i++) {
+        basePos[i * 3] = starNormX[i] * starSpanX;
+      }
+      measureAnchor();
+    }
+
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(measureAnchor).observe(anchor);
+    }
+
+    function isOverInteractive(target) {
+      return !!(
+        target &&
+        target.closest &&
+        target.closest("a, button, [data-nav-dock]")
+      );
+    }
+
+    function updateHoverCursor(clientX, clientY, target) {
+      if (isTouch || reducedMotion) return;
+      if (isDragging) {
+        document.body.style.cursor = "grabbing";
+        return;
+      }
+      if (isOverInteractive(target)) {
+        document.body.style.cursor = "";
+        return;
+      }
+      const nx = (clientX / Math.max(window.innerWidth, 1)) * 2 - 1;
+      const ny = (1 - clientY / Math.max(window.innerHeight, 1)) * 2 - 1;
+      const lxLocal = ((nx - centerNdcX) * aspect) / Math.max(ndcRadius, 0.01);
+      const lyLocal = (ny - centerNdcY) / Math.max(ndcRadius, 0.01);
+      document.body.style.cursor =
+        Math.hypot(lxLocal, lyLocal) < 1.55 ? "grab" : "";
+    }
+
+    window.addEventListener("pointermove", (e) => {
+      pointerNormX = e.clientX / Math.max(window.innerWidth, 1);
+      pointerNormY = 1 - e.clientY / Math.max(window.innerHeight, 1);
+      pointerActive = true;
+
+      if (isPointerDown && !reducedMotion) {
+        if (!isDragging) {
+          if (Math.hypot(e.clientX - downX, e.clientY - downY) >= DRAG_THRESHOLD) {
+            isDragging = true;
+            holdActive = false;
+            holdLockFired = false;
+            holdTime = 0;
+            holdCharge = 0;
+            sound.stopHold();
+            document.body.style.cursor = "grabbing";
+            lastDragX = e.clientX;
+            lastDragY = e.clientY;
+            lastDragTime = performance.now();
           }
           return;
         }
 
-        // Track mouse position
-        document.addEventListener(
-          "mousemove",
-          Portfolio.utils.throttle((e) => {
-            this.mouseX = e.clientX;
-            this.mouseY = e.clientY;
+        const now = performance.now();
+        const dx = e.clientX - lastDragX;
+        const dy = e.clientY - lastDragY;
+        const dtMove = Math.max((now - lastDragTime) * 0.001, 0.006);
+        const moonPx = Math.max(ndcRadius * window.innerHeight, 200);
+        const radPerPx = 2.15 / moonPx;
+        const dAngY = clamp(dx * radPerPx, -0.35, 0.35);
+        const dAngX = clamp(dy * radPerPx, -0.25, 0.25);
 
-            // Update coordinates
-            if (coordinatesDisplay) {
-              coordinatesDisplay.textContent = `X: ${Math.round(
-                this.mouseX
-              )} | Y: ${Math.round(this.mouseY)}`;
-            }
-          }, 30)
-        );
+        const xHeadroom = Math.max(0.08, 1 - Math.abs(targetDragX) / 1.12);
+        targetDragY += dAngY;
+        targetDragX = clamp(targetDragX + dAngX * xHeadroom, -1.08, 1.08);
 
-        // Animation loop
-        const animateCursor = () => {
-          if (!cursorDot) return;
-
-          const easingDot = 0.2;
-
-          this.dotX += (this.mouseX - this.dotX) * easingDot;
-          this.dotY += (this.mouseY - this.dotY) * easingDot;
-
-          cursorDot.style.left = this.dotX + "px";
-          cursorDot.style.top = this.dotY + "px";
-
-          requestAnimationFrame(animateCursor);
-        };
-
-        animateCursor();
-        this.setupInteractions(cursorDot);
-      },
-
-      setupInteractions(cursorDot) {
-        // Interactive elements
-        const interactiveElements = document.querySelectorAll(
-          "a, button, .magnetic-btn, .name-text"
-        );
-
-        // Hover states
-        interactiveElements.forEach((el) => {
-          el.addEventListener("mouseenter", () => {
-            document.body.classList.add("cursor-hover-link");
-          });
-
-          el.addEventListener("mouseleave", () => {
-            document.body.classList.remove("cursor-hover-link");
-          });
-        });
-
-        // Click effect
-        document.addEventListener("mousedown", () => {
-          document.body.classList.add("cursor-clicked");
-        });
-
-        document.addEventListener("mouseup", () => {
-          document.body.classList.remove("cursor-clicked");
-        });
-
-        // Window events
-        document.addEventListener("mouseleave", () => {
-          if (cursorDot) cursorDot.style.opacity = "0";
-        });
-
-        document.addEventListener("mouseenter", () => {
-          if (cursorDot) cursorDot.style.opacity = "0.8";
-        });
-
-        // Link hover effects
-        const links = document.querySelectorAll("a");
-        links.forEach((link) => {
-          link.addEventListener("mouseenter", function () {
-            if (cursorDot)
-              cursorDot.style.transform = "translate(-50%, -50%) scale(1.5)";
-          });
-
-          link.addEventListener("mouseleave", function () {
-            if (cursorDot)
-              cursorDot.style.transform = "translate(-50%, -50%) scale(1)";
-          });
-        });
-      },
-    },
-
-    // Magnetic button effect
-    magnetic: {
-      init() {
-        const magneticBtns = document.querySelectorAll(".magnetic-btn");
-
-        magneticBtns.forEach((btn) => {
-          // Mouse movement
-          btn.addEventListener(
-            "mousemove",
-            Portfolio.utils.throttle(function (e) {
-              const btnRect = this.getBoundingClientRect();
-              const btnX = e.clientX - btnRect.left;
-              const btnY = e.clientY - btnRect.top;
-
-              const strength = Portfolio.config.magnetic.strength;
-              const maxMove = Portfolio.config.magnetic.maxMovement;
-
-              const rawDeltaX = (btnRect.width / 2 - btnX) / strength;
-              const rawDeltaY = (btnRect.height / 2 - btnY) / strength;
-
-              const deltaX = Math.max(Math.min(rawDeltaX, maxMove), -maxMove);
-              const deltaY = Math.max(Math.min(rawDeltaY, maxMove), -maxMove);
-
-              this.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
-
-              // Cursor effect
-              const cursorDot = document.querySelector(".cursor-dot");
-              if (cursorDot)
-                cursorDot.style.transform = `translate(-50%, -50%) scale(1.3)`;
-            })
-          );
-
-          // Reset on mouse leave
-          btn.addEventListener("mouseleave", function () {
-            this.style.transform = "translate(0, 0)";
-            const cursorDot = document.querySelector(".cursor-dot");
-            if (cursorDot) cursorDot.style.transform = "translate(-50%, -50%)";
-          });
-
-          // Ripple effect on click
-          btn.addEventListener("mousedown", function (e) {
-            Portfolio.effects.magnetic.createRipple(this, e);
-          });
-        });
-      },
-
-      // Create ripple effect
-      createRipple(button, event) {
-        const btnRect = button.getBoundingClientRect();
-        const x = event.clientX - btnRect.left;
-        const y = event.clientY - btnRect.top;
-
-        const ripple = document.createElement("span");
-        ripple.className = "ripple";
-        ripple.style.left = `${x}px`;
-        ripple.style.top = `${y}px`;
-
-        button.appendChild(ripple);
-
-        setTimeout(() => {
-          ripple.remove();
-        }, 600);
-      },
-    },
-
-    // Text distortion effect
-    textDistortion: {
-      init() {
-        const distortText = document.querySelector(".distort-text");
-        const nameText = document.querySelector(".name-text");
-        if (!distortText) return;
-
-        // Add glow effect
-        if (nameText) {
-          nameText.style.textShadow = "0 0 10px rgba(255, 255, 255, 0.6)";
+        if (dtMove < 0.12) {
+          const instVelY = clamp(dAngY / dtMove, -5.5, 5.5);
+          const instVelX = clamp(dAngX / dtMove, -3.5, 3.5);
+          dragVelY = dragVelY * 0.65 + instVelY * 0.35;
+          dragVelX = dragVelX * 0.65 + instVelX * 0.35;
         }
 
-        // Start continuous animation
-        this.startContinuousAnimation(distortText);
+        lastDragX = e.clientX;
+        lastDragY = e.clientY;
+        lastDragTime = now;
+      } else {
+        updateHoverCursor(e.clientX, e.clientY, e.target);
+      }
+    });
 
-        // Mouse movement handler
-        distortText.addEventListener(
-          "mousemove",
-          Portfolio.utils.throttle(function (e) {
-            const textRect = this.getBoundingClientRect();
-            const textX = e.clientX - textRect.left;
-            const textY = e.clientY - textRect.top;
+    window.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (isOverInteractive(e.target)) return;
+      if (reducedMotion) return;
 
-            const centerX = textRect.width / 2;
-            const centerY = textRect.height / 2;
+      isPointerDown = true;
+      isDragging = false;
+      downX = e.clientX;
+      downY = e.clientY;
+      lastDragX = e.clientX;
+      lastDragY = e.clientY;
+      lastDragTime = performance.now();
+      dragVelX *= 0.2;
+      dragVelY *= 0.2;
+      targetDragY = dragOffsetY;
+      targetDragX = dragOffsetX;
+      holdActive = true;
+      holdLockFired = false;
+      holdTime = 0;
+      holdCharge = 0;
+      holdX = e.clientX / Math.max(window.innerWidth, 1);
+      holdY = 1 - e.clientY / Math.max(window.innerHeight, 1);
+      sound.startHold(holdX);
+    });
 
-            const deltaX = (textX - centerX) / centerX;
-            const deltaY = (textY - centerY) / centerY;
-
-            this.style.transform = `perspective(1000px) rotateX(${deltaY * 5
-              }deg) rotateY(${-deltaX * 5}deg)`;
-
-            // Enhanced glow on hover
-            if (nameText) {
-              nameText.style.textShadow = "0 0 15px rgba(255, 255, 255, 0.8)";
-            }
-          })
-        );
-
-        distortText.addEventListener("mouseleave", function () {
-          if (nameText) {
-            nameText.style.textShadow = "0 0 10px rgba(255, 255, 255, 0.6)";
-          }
-        });
-      },
-
-      // Continuous animation
-      startContinuousAnimation(element) {
-        let time = 0;
-        const speed = 0.0015;
-        const maxRotation = 2;
-
-        // Animation loop
-        const animate = () => {
-          time += speed;
-
-          // Only apply when not hovered
-          if (!element.matches(":hover")) {
-            const rotateX = Math.sin(time) * maxRotation;
-            const rotateY = Math.cos(time * 1.3) * maxRotation;
-
-            element.style.transform = `perspective(1000px) rotateX(${rotateX}deg) rotateY(${rotateY}deg)`;
-          }
-
-          requestAnimationFrame(animate);
-        };
-
-        animate();
-      },
-    },
-
-    // Typing text effect
-    typewriter: {
-      phrases: [
-        "Developer & Digital Creator",
-        "Frontend Engineer",
-        "UI/UX Enthusiast",
-      ],
-      phraseIndex: 0,
-      charIndex: 0,
-      isDeleting: false,
-      typingSpeed: 0,
-
-      init() {
-        const typingText = document.querySelector(".typing-text");
-        const typingContainer = document.querySelector(".typing-container");
-        if (!typingText) return;
-
-        // Pre-calculate text width
-        this.preCalculateWidth(typingText, typingContainer);
-
-        // Initialize typing speed
-        this.typingSpeed = Portfolio.config.typing.baseSpeed;
-
-        // Start typing
-        setTimeout(() => this.typeAnimation(typingText), 1000);
-      },
-
-      preCalculateWidth(typingText, typingContainer) {
-        let maxWidth = 0;
-        const tempSpan = document.createElement("span");
-        tempSpan.style.visibility = "hidden";
-        tempSpan.style.position = "absolute";
-        tempSpan.style.fontSize = window.getComputedStyle(typingText).fontSize;
-        tempSpan.style.fontFamily =
-          window.getComputedStyle(typingText).fontFamily;
-        document.body.appendChild(tempSpan);
-
-        this.phrases.forEach((phrase) => {
-          tempSpan.textContent = phrase;
-          const width = tempSpan.offsetWidth;
-          if (width > maxWidth) maxWidth = width;
-        });
-        document.body.removeChild(tempSpan);
-
-        // Apply max width to container
-        if (typingContainer) {
-          typingContainer.style.width = `${maxWidth + 20}px`;
+    const endDrag = (e, emitRipple) => {
+      if (!isPointerDown) return;
+      const wasDragging = isDragging;
+      const releaseCharge = holdCharge;
+      isPointerDown = false;
+      isDragging = false;
+      holdActive = false;
+      holdLockFired = false;
+      holdTime = 0;
+      sound.stopHold();
+      if (!emitRipple || wasDragging) {
+        holdCharge = 0;
+      }
+      if (wasDragging && performance.now() - lastDragTime > 80) {
+        dragVelY *= 0.2;
+        dragVelX *= 0.2;
+      }
+      if (emitRipple && !wasDragging && e) {
+        const nx = e.clientX / Math.max(window.innerWidth, 1);
+        const ny = 1 - e.clientY / Math.max(window.innerHeight, 1);
+        const ch = clamp(releaseCharge, 0, 1);
+        if (simTime - lastClickTime < 0.48 && ch < 0.15) {
+          clickCombo = Math.min(clickCombo + 1, 5);
+        } else {
+          clickCombo = 0;
         }
-      },
+        lastClickTime = simTime;
+        const power = Math.min(2.25, 1.0 + ch * 1.15 + clickCombo * 0.09);
+        injectShockwave(nx, ny, power, ch);
 
-      typeAnimation(typingText) {
-        const currentPhrase = this.phrases[this.phraseIndex];
-        const baseSpeed = Portfolio.config.typing.baseSpeed;
+        const lxLocal =
+          ((nx * 2 - 1 - centerNdcX) * aspect) / Math.max(ndcRadius, 0.01);
+        const lyLocal = (ny * 2 - 1 - centerNdcY) / Math.max(ndcRadius, 0.01);
+        const onMoon = Math.hypot(lxLocal, lyLocal) < 1.25;
+        if (onMoon) {
+          dragVelY += clamp(lxLocal * (0.22 + ch * 0.24), -0.46, 0.46);
+        }
+        sound.playRelease(nx, ch, clickCombo, onMoon);
+      }
+      if (e) {
+        updateHoverCursor(e.clientX, e.clientY, e.target);
+      } else {
+        document.body.style.cursor = "";
+      }
+    };
 
-        if (this.isDeleting) {
-          // Deleting is faster than typing
-          this.typingSpeed = baseSpeed * 0.4;
-          typingText.textContent = currentPhrase.substring(
-            0,
-            this.charIndex - 1
+    window.addEventListener("pointerup", (e) => endDrag(e, true));
+    window.addEventListener("pointercancel", (e) => endDrag(e, false));
+    window.addEventListener("blur", () => endDrag(null, false));
+
+    window.addEventListener("resize", () => {
+      resize();
+      if (reducedMotion) renderFrame(0.016);
+    });
+
+    let rafId = 0;
+    let lastNow = performance.now();
+
+    function renderFrame(dt) {
+      const elapsed = simTime;
+      const ptrFollow = 1 - Math.exp(-3.5 * dt);
+
+      // Silky cubic-out fade + 0.94 -> 1.0 settle over 1.0s with zero jump
+      const introRaw = reducedMotion ? 1 : Math.min(1, introTime / 1.0);
+      const intro = 1 - Math.pow(1 - introRaw, 3);
+      const introScale = 0.94 + 0.06 * intro;
+
+      smoothPtrX += (pointerNormX - smoothPtrX) * ptrFollow;
+      smoothPtrY += (pointerNormY - smoothPtrY) * ptrFollow;
+
+      if (reducedMotion || !pointerActive) {
+        smoothPtrActive += (0 - smoothPtrActive) * (1 - Math.exp(-6 * dt));
+        ptrVelX = 0;
+        ptrVelY = 0;
+      } else {
+        smoothPtrActive += (1 - smoothPtrActive) * (1 - Math.exp(-6 * dt));
+        const invDt = 1 / Math.max(dt, 0.004);
+        const rawPtrVelX = clamp((smoothPtrX - prevSmoothPtrX) * invDt, -3.5, 3.5);
+        const rawPtrVelY = clamp((smoothPtrY - prevSmoothPtrY) * invDt, -3.5, 3.5);
+        const vFollow = 1 - Math.exp(-8 * dt);
+        ptrVelX += (rawPtrVelX - ptrVelX) * vFollow;
+        ptrVelY += (rawPtrVelY - ptrVelY) * vFollow;
+      }
+      prevSmoothPtrX = smoothPtrX;
+      prevSmoothPtrY = smoothPtrY;
+      const ptrSpeed = reducedMotion
+        ? 0
+        : Math.min(1.0, Math.hypot(ptrVelX, ptrVelY) * 0.65);
+
+      // Smooth rotational inertia & decoupled target tracking
+      if (!reducedMotion) {
+        dragBlend += ((isDragging ? 1 : 0) - dragBlend) * (1 - Math.exp(-10 * dt));
+        if (!isDragging) {
+          const pFollow = 1 - Math.exp(-3.0 * dt);
+          parallaxY += ((smoothPtrX - 0.5) * 0.22 - parallaxY) * pFollow;
+          parallaxX += ((smoothPtrY - 0.5) * 0.15 - parallaxX) * pFollow;
+
+          targetDragY += dragVelY * dt;
+          targetDragX = clamp(targetDragX + dragVelX * dt, -1.08, 1.08);
+          const velDecay = Math.exp(-2.1 * dt);
+          dragVelY *= velDecay;
+          dragVelX *= velDecay;
+          targetDragX *= Math.exp(
+            (-0.42 * dt) / (1 + Math.abs(dragVelX) * 3)
           );
-          this.charIndex--;
+        }
+        const follow = 1 - Math.exp(-(isDragging ? 22 : 16) * dt);
+        dragOffsetY += (targetDragY - dragOffsetY) * follow;
+        dragOffsetX += (targetDragX - dragOffsetX) * follow;
+      }
 
-          // Correcting a mistake
-          if (
-            this.isCorrectingMistake &&
-            this.charIndex === this.mistakePosition
-          ) {
-            this.isDeleting = false;
-            this.isCorrectingMistake = false;
-            this.typingSpeed = baseSpeed * 1.5;
+      // Pointer position in #moonAnchor local sphere space
+      const ptrNdcX = smoothPtrX * 2 - 1;
+      const ptrNdcY = smoothPtrY * 2 - 1;
+      const ptrLocalX =
+        ((ptrNdcX - centerNdcX) * aspect) / Math.max(ndcRadius, 0.01);
+      const ptrLocalY = (ptrNdcY - centerNdcY) / Math.max(ndcRadius, 0.01);
+
+      const moonAspectX = centerNdcX * aspect;
+      const moonAspectY = centerNdcY;
+      if (holdActive && !isDragging && !reducedMotion) {
+        holdTime = Math.min(MAX_HOLD_SEC, holdTime + dt);
+        const rawCharge = clamp((holdTime - 0.06) / (MAX_HOLD_SEC - 0.06), 0, 1);
+        holdCharge = 1 - Math.pow(1 - rawCharge, 1.55);
+        holdStrength += (1 - holdStrength) * (1 - Math.exp(-12 * dt));
+        sound.updateHold(holdCharge, holdX);
+        if (holdCharge >= 0.999 && !holdLockFired) {
+          holdLockFired = true;
+          sound.playChargeLock(holdX);
+        }
+      } else {
+        holdStrength *= Math.exp(-14 * dt);
+        if (holdStrength < 0.002) {
+          holdStrength = 0;
+          holdCharge = 0;
+        }
+      }
+      sound.updateSpin(
+        reducedMotion ? 0 : Math.hypot(dragVelY, dragVelX),
+        smoothPtrX
+      );
+      for (let s = shockwaves.length - 1; s >= 0; s--) {
+        const sw = shockwaves[s];
+        sw.age += dt;
+        const p = sw.age / sw.duration;
+        if (p >= 1) {
+          shockwaves.splice(s, 1);
+          continue;
+        }
+        const ease = 1 - Math.pow(1 - p, 2.25);
+        sw.rad = 0.015 + ease * sw.maxRad;
+        sw.env = smoothstep(0.0, 0.05, p) * Math.pow(1 - p, 1.32) * sw.strength;
+      }
+
+      const rotY =
+        elapsed * 0.085 +
+        parallaxY +
+        (reducedMotion ? 0 : dragOffsetY);
+      const rotX =
+        parallaxX +
+        (reducedMotion ? 0 : dragOffsetX);
+      lastRotY = rotY;
+      lastRotX = rotX;
+
+      const cy = Math.cos(rotY),
+        syRot = Math.sin(rotY);
+      const cx = Math.cos(rotX),
+        sxRot = Math.sin(rotX);
+
+      const starShiftX = (smoothPtrX - 0.5) * 0.10;
+      const starShiftY = (smoothPtrY - 0.5) * 0.075;
+      const swellAtten = 1 - dragBlend;
+      const SPRING_K = 26.0;
+      const SPRING_DAMP = 9.2;
+      const springDamp = Math.exp(-SPRING_DAMP * dt);
+
+      for (let i = 0; i < TOTAL; i++) {
+        const i3 = i * 3;
+        const bx0 = basePos[i3];
+        const by0 = basePos[i3 + 1];
+        const bz0 = basePos[i3 + 2];
+
+        let tx, ty, tz;
+        let snx = 0,
+          sny = 0,
+          snz = 0;
+        let curAlpha = baseAlpha[i];
+        let curSize = sizes[i];
+        let curTone = 0.35;
+        let curBokeh = 0.0;
+        let swellHighlight = 0;
+        let visOcc = 1.0;
+
+        if (kind[i] === 0) {
+          const parallax = 0.55 + bz0 * 0.35;
+          tx =
+            bx0 +
+            Math.sin(elapsed * 0.08 + i) * 0.028 -
+            starShiftX * parallax;
+          ty =
+            by0 +
+            Math.cos(elapsed * 0.07 + i * 0.7) * 0.028 -
+            starShiftY * parallax;
+          tz = bz0;
+          const twinkle = reducedMotion
+            ? 1.0
+            : 0.85 + 0.15 * Math.sin(elapsed * 0.85 + i * 1.7);
+          curAlpha = baseAlpha[i] * twinkle;
+          curTone = 0.25 + (bz0 + 0.8) * 0.22;
+          curBokeh = Math.abs(bz0) * 0.35;
+
+          if (!reducedMotion) {
+            offVel[i3] = (offVel[i3] - offPos[i3] * SPRING_K * dt) * springDamp;
+            offVel[i3 + 1] =
+              (offVel[i3 + 1] - offPos[i3 + 1] * SPRING_K * dt) * springDamp;
+            offVel[i3 + 2] =
+              (offVel[i3 + 2] - offPos[i3 + 2] * SPRING_K * dt) * springDamp;
+
+            const perspS = CAM_D / Math.max(CAM_D - tz, 0.6);
+            const sxNdc = (((tx + offPos[i3]) * perspS) / aspect) * 0.95;
+            const syNdc = (ty + offPos[i3 + 1]) * perspS * 0.95;
+
+            if (pointerActive) {
+              const sdx = (sxNdc - ptrNdcX) * aspect;
+              const sdy = syNdc - ptrNdcY;
+              const sd2 = sdx * sdx + sdy * sdy;
+              if (sd2 < 0.42 * 0.42) {
+                const envS = Math.exp(-sd2 / (0.42 * 0.42 * 0.45));
+                if (ptrSpeed > 0.01) {
+                  offVel[i3] += ptrVelX * envS * 0.65 * dt;
+                  offVel[i3 + 1] += ptrVelY * envS * 0.65 * dt;
+                }
+                if (sd2 > 0.0004) {
+                  const sd = Math.sqrt(sd2);
+                  const part = envS * 0.14 * dt;
+                  offVel[i3] += (sdx / sd) * part;
+                  offVel[i3 + 1] += (sdy / sd) * part;
+                }
+                swellHighlight = envS * (0.22 + 0.16 * ptrSpeed);
+              }
+            }
+
+            if (holdActive && !isDragging && holdCharge > 0.04) {
+              const hNdcX = holdX * 2 - 1;
+              const hNdcY = holdY * 2 - 1;
+              const hdx = (hNdcX - sxNdc) * aspect;
+              const hdy = hNdcY - syNdc;
+              const hd2 = hdx * hdx + hdy * hdy;
+              const hRad = 0.55 + 0.45 * holdCharge;
+              if (hd2 < hRad * hRad && hd2 > 0.0004) {
+                const hd = Math.sqrt(hd2);
+                const envH = Math.exp(-hd2 / (hRad * hRad * 0.42));
+                const pull = envH * holdCharge * 1.45 * dt;
+                offVel[i3] += (hdx / hd) * pull;
+                offVel[i3 + 1] += (hdy / hd) * pull;
+                swellHighlight = Math.max(
+                  swellHighlight,
+                  envH * holdCharge * 0.38
+                );
+              }
+            }
+
+            for (let s = 0; s < shockwaves.length; s++) {
+              const sw = shockwaves[s];
+              const swNdcX = sw.x * 2 - 1;
+              const swNdcY = sw.y * 2 - 1;
+              const sdx = (sxNdc - swNdcX) * aspect;
+              const sdy = syNdc - swNdcY;
+              const dist = Math.hypot(sdx, sdy);
+              const band = Math.exp(-Math.pow((dist - sw.rad) / 0.13, 2.0));
+              if (band > 0.03 && dist > 0.001) {
+                const push = band * sw.env * 2.2 * dt;
+                offVel[i3] += (sdx / dist) * push;
+                offVel[i3 + 1] += (sdy / dist) * push;
+                swellHighlight = Math.max(
+                  swellHighlight,
+                  Math.min(0.85, band * sw.env * 0.55)
+                );
+              }
+            }
+
+            let ox = offPos[i3] + offVel[i3] * dt;
+            let oy = offPos[i3 + 1] + offVel[i3 + 1] * dt;
+            let oz = offPos[i3 + 2] + offVel[i3 + 2] * dt;
+            const olen = Math.hypot(ox, oy, oz);
+            if (olen > 0.16) {
+              const inv = 0.16 / olen;
+              ox *= inv;
+              oy *= inv;
+              oz *= inv;
+            }
+            offPos[i3] = ox;
+            offPos[i3 + 1] = oy;
+            offPos[i3 + 2] = oz;
           }
         } else {
-          // Typing with variable speed
-          const randomFactor = 0.8 + Math.random() * 0.7;
-          this.typingSpeed = baseSpeed * randomFactor;
+          if (kind[i] === 1) {
+            const si = i - STAR_COUNT;
+            const si3 = si * 3;
+            const nx0 = sphereNormals[si3];
+            const ny0 = sphereNormals[si3 + 1];
+            const nz0 = sphereNormals[si3 + 2];
 
-          // Simulate occasional typing mistakes
-          if (
-            Math.random() < Portfolio.config.typing.mistakeProbability &&
-            this.charIndex < currentPhrase.length - 2 &&
-            this.charIndex > 1 &&
-            !this.isCorrectingMistake
-          ) {
-            this.mistakePosition = this.charIndex;
+            const x1 = bx0 * cy + bz0 * syRot;
+            const z1 = -bx0 * syRot + bz0 * cy;
+            const y2 = by0 * cx - z1 * sxRot;
+            const z2 = by0 * sxRot + z1 * cx;
 
-            const correctChar = currentPhrase.charAt(this.charIndex);
+            const nx1 = nx0 * cy + nz0 * syRot;
+            const nz1 = -nx0 * syRot + nz0 * cy;
+            const ny2 = ny0 * cx - nz1 * sxRot;
+            const nz2 = ny0 * sxRot + nz1 * cx;
+            snx = nx1;
+            sny = ny2;
+            snz = nz2;
 
-            // Choose a wrong character
-            let wrongChar;
-            const keyboardRows = {
-              a: "qwsz",
-              b: "vghn",
-              c: "xdfv",
-              d: "serfcx",
-              e: "wrsdf",
-              f: "drtgvc",
-              g: "ftyhbv",
-              h: "gyujnb",
-              i: "ujko",
-              j: "huikmn",
-              k: "jiolm",
-              l: "kop",
-              m: "njk",
-              n: "bhjm",
-              o: "iklp",
-              p: "ol",
-              q: "wa",
-              r: "edft",
-              s: "awedxz",
-              t: "rfgy",
-              u: "yhji",
-              v: "cfgb",
-              w: "qase",
-              x: "zsdc",
-              y: "tghu",
-              z: "asx",
-              A: "QWS",
-              B: "VGH",
-              C: "XDF",
-              D: "SERF",
-              E: "WRSD",
-              F: "DRTG",
-              G: "FTYH",
-              H: "GYUJ",
-              I: "UJK",
-              J: "HUIK",
-              K: "JIOL",
-              L: "KOP",
-              M: "NJK",
-              N: "BHJ",
-              O: "IKL",
-              P: "OL",
-              Q: "WA",
-              R: "EDF",
-              S: "AWEZ",
-              T: "RFG",
-              U: "YHJ",
-              V: "CFG",
-              W: "QAS",
-              X: "ZSD",
-              Y: "TGH",
-              Z: "ASX",
-              " ": "nm,",
-            };
-
-            if (keyboardRows[correctChar]) {
-              const nearbyChars = keyboardRows[correctChar];
-              wrongChar = nearbyChars.charAt(
-                Math.floor(Math.random() * nearbyChars.length)
-              );
+            // Gentle 3D harmonic tangent wave shimmer across lunar surface
+            let w1 = 0,
+              w2 = 0;
+            if (!reducedMotion) {
+              w1 = Math.sin(nx0 * 4.4 + ny0 * 3.1 + elapsed * 1.15);
+              w2 = Math.cos(nz0 * 4.7 - ny0 * 2.7 + elapsed * 0.92);
+              const rawX = w1 * 0.7 + w2 * 0.3;
+              const rawY = w2 * 0.7 - w1 * 0.3;
+              const rawZ = (w1 - w2) * 0.5;
+              const nProj = rawX * nx1 + rawY * ny2 + rawZ * nz2;
+              tx = x1 + (rawX - nProj * nx1) * 0.014;
+              ty = y2 + (rawY - nProj * ny2) * 0.014;
+              tz = z2 + (rawZ - nProj * nz2) * 0.014;
             } else {
-              const randomChars =
-                "qwertyuiopasdfghjklzxcvbnmQWERTYUIOPASDFGHJKLZXCVBNM";
-              do {
-                wrongChar = randomChars.charAt(
-                  Math.floor(Math.random() * randomChars.length)
-                );
-              } while (wrongChar === correctChar);
+              tx = x1;
+              ty = y2;
+              tz = z2;
             }
 
-            // Type wrong character
-            typingText.textContent =
-              currentPhrase.substring(0, this.charIndex) + wrongChar;
-            this.charIndex++;
+            const dot = nx1 * sx + ny2 * sy + nz2 * sz;
+            const lit = Math.max(0, dot);
+            const rim = Math.pow(1 - Math.abs(nz2), 2.3) * 0.24;
+            const backOcc = 0.02 + 0.98 * smoothstep(-0.36, 0.06, tz);
+            visOcc = backOcc;
+            const shimmer = reducedMotion ? 1.0 : 0.93 + 0.07 * (w1 * w2);
 
-            // Set up correction
-            this.isCorrectingMistake = true;
-            this.typingSpeed = baseSpeed * 3;
-            setTimeout(() => {
-              this.isDeleting = true;
-            }, this.typingSpeed);
+            curAlpha =
+              Math.min(
+                1.0,
+                (0.11 + 0.94 * Math.pow(lit, 0.72) + rim * 1.45) *
+                  mariaMod[si] *
+                  shimmer
+              ) * backOcc;
+            curSize = 1.9 + lit * 2.5 + sizeRand[si];
+            curTone = Math.min(1.0, 0.18 + lit * 0.82 + rim * 0.35);
+            curBokeh = 0.04;
+          } else {
+            const ri = i - STAR_COUNT - SPHERE_COUNT;
+            const rt = ringTilts[ringIdx[ri]];
+            const ang =
+              ringAng0[ri] + (reducedMotion ? 0 : ringSpeed[ri] * elapsed);
+            const rr = ringRad[ri];
+            const ry0 = ringY0[ri];
 
-            return setTimeout(
-              () => this.typeAnimation(typingText),
-              this.typingSpeed
-            );
+            const rx0 = Math.cos(ang) * rr;
+            const rz0 = Math.sin(ang) * rr;
+            const rty = ry0 * rt.cxR - rz0 * rt.sxR;
+            const rtz = ry0 * rt.sxR + rz0 * rt.cxR;
+            const rbx = rx0 * rt.czR - rty * rt.szR;
+            const rby = rx0 * rt.szR + rty * rt.czR;
+
+            const x1 = rbx * cy + rtz * syRot;
+            const z1 = -rbx * syRot + rtz * cy;
+            const y2 = rby * cx - z1 * sxRot;
+            const z2 = rby * sxRot + z1 * cx;
+
+            tx = x1;
+            ty = y2;
+            tz = z2;
+
+            // Smooth occlusion behind projected lunar disc
+            const persp = CAM_D / Math.max(CAM_D - tz, 0.6);
+            const projR = Math.hypot(tx * persp, ty * persp);
+            const discMask = 1.0 - smoothstep(0.92, 1.06, projR);
+            const depthMask = smoothstep(0.02, -0.22, tz);
+            const ringOcc = 1.0 - discMask * depthMask * 0.93;
+            visOcc = ringOcc;
+
+            const frontBoost = 0.55 + 0.55 * smoothstep(-1.45, 1.45, tz);
+            curAlpha = Math.min(1.0, baseAlpha[i] * frontBoost * ringOcc);
+
+            const dof = Math.min(1.0, Math.abs(tz - 0.1) / 1.35);
+            curBokeh = 0.16 + dof * 0.72;
+            curSize = sizes[i] * (1.0 + dof * 0.55);
+            curTone = 0.24 + 0.52 * smoothstep(-0.6, 1.2, tz);
           }
 
-          // Normal typing
-          typingText.textContent = currentPhrase.substring(
-            0,
-            this.charIndex + 1
-          );
-          this.charIndex++;
-        }
+          if (!reducedMotion) {
+            offVel[i3] = (offVel[i3] - offPos[i3] * SPRING_K * dt) * springDamp;
+            offVel[i3 + 1] =
+              (offVel[i3 + 1] - offPos[i3 + 1] * SPRING_K * dt) * springDamp;
+            offVel[i3 + 2] =
+              (offVel[i3 + 2] - offPos[i3 + 2] * SPRING_K * dt) * springDamp;
 
-        // Phrase completion logic
-        if (!this.isDeleting && this.charIndex === currentPhrase.length) {
-          // Pause at end of phrase
-          this.typingSpeed = Portfolio.config.typing.phraseDelay;
-          setTimeout(() => {
-            this.isDeleting = true;
-          }, this.typingSpeed);
-        } else if (this.isDeleting && this.charIndex === 0) {
-          // Move to next phrase
-          this.isDeleting = false;
-          this.phraseIndex = (this.phraseIndex + 1) % this.phrases.length;
-          this.typingSpeed = baseSpeed * 5;
-        }
+            const wx = tx + offPos[i3];
+            const wy = ty + offPos[i3 + 1];
 
-        // Pause at word boundaries
-        if (!this.isDeleting && currentPhrase.charAt(this.charIndex) === " ") {
-          this.typingSpeed += baseSpeed;
-        }
+            // Velocity-driven silky tangential dust wake + subtle specular light catch
+            if (pointerActive && swellAtten > 0.01) {
+              const dx = wx - ptrLocalX;
+              const dy = wy - ptrLocalY;
+              const d2 = dx * dx + dy * dy;
+              const rad = 0.44;
+              if (d2 < rad * rad && ptrSpeed > 0.01) {
+                const env = Math.exp(-d2 / (rad * rad * 0.45)) * swellAtten;
+                offVel[i3] += ptrVelX * env * 0.85 * dt;
+                offVel[i3 + 1] += ptrVelY * env * 0.85 * dt;
+                offVel[i3 + 2] += ptrSpeed * env * 0.25 * dt;
+              }
+              const radLight = 0.56;
+              if (d2 < radLight * radLight) {
+                const envL =
+                  Math.exp(-d2 / (radLight * radLight * 0.45)) * swellAtten;
+                swellHighlight = envL * (0.14 + 0.14 * ptrSpeed) * visOcc;
+              }
+            }
 
-        // Continue animation
-        setTimeout(() => this.typeAnimation(typingText), this.typingSpeed);
-      },
-    },
+            if (shockwaves.length) {
+              const wz = tz + offPos[i3 + 2];
+              const perspM = CAM_D / Math.max(CAM_D - wz, 0.6);
+              const mxNdc =
+                centerNdcX + ((wx * perspM) / aspect) * ndcRadius * introScale;
+              const myNdc =
+                centerNdcY + wy * perspM * ndcRadius * introScale;
 
-    // Subtitle animation
-    subtitle: {
-      init() {
-        const subtitle = document.getElementById("subtitle");
-        if (!subtitle) return;
-
-        const words = subtitle.textContent.split(" ");
-        subtitle.innerHTML = "";
-
-        words.forEach((word, index) => {
-          const span = document.createElement("span");
-          span.className = "highlight-word";
-          span.textContent = word + " ";
-          subtitle.appendChild(span);
-        });
-      },
-    },
-
-    // Binary loading animation
-    binaryLoading: {
-      // Letter patterns (1 = filled dot, 0 = empty)
-      patterns: {
-        n: [
-          1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0,
-          0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1,
-        ],
-        i: [
-          0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
-          0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0,
-        ],
-        m: [
-          1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0,
-          0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1,
-        ],
-        a: [
-          0, 1, 1, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0,
-          0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1,
-        ],
-      },
-
-      init() {
-        this.createLetterPatterns();
-        this.showInitText();
-        this.animateDots();
-      },
-
-      createLetterPatterns() {
-        const letters = ["n", "i", "m", "a"];
-        letters.forEach((letter) => {
-          const letterEl = document.getElementById(`letter-${letter}`);
-          if (!letterEl) return;
-
-          // Clear existing content
-          letterEl.innerHTML = "";
-
-          // Create dots based on pattern
-          this.patterns[letter].forEach((value, index) => {
-            const dot = document.createElement("div");
-            dot.className = "binary-dot";
-            dot.dataset.active = value === 1 ? "true" : "false";
-            letterEl.appendChild(dot);
-          });
-        });
-      },
-
-      showInitText() {
-        const binaryCodeLine = document.querySelector(".binary-code-line");
-        if (binaryCodeLine) {
-          binaryCodeLine.style.opacity = "1";
-          binaryCodeLine.style.animation = "none";
-        }
-      },
-
-      animateDots() {
-        const allLetters = document.querySelectorAll(".binary-letter");
-        allLetters.forEach((letterEl, letterIndex) => {
-          const dots = letterEl.querySelectorAll(".binary-dot");
-          if (!dots.length) return;
-
-          // Randomize activation sequence
-          const randomDots = [...dots].sort(() => Math.random() - 0.5);
-
-          // Apply sequential animation
-          randomDots.forEach((dot, dotIndex) => {
-            setTimeout(() => {
-              dot.classList.add("flicker");
-
-              setTimeout(() => {
-                dot.classList.remove("flicker");
-                // Set final state based on pattern
-                if (dot.dataset.active === "true") {
-                  dot.classList.add("active");
+              for (let s = 0; s < shockwaves.length; s++) {
+                const sw = shockwaves[s];
+                const swNdcX = sw.x * 2 - 1;
+                const swNdcY = sw.y * 2 - 1;
+                const dx = (mxNdc - swNdcX) * aspect;
+                const dy = myNdc - swNdcY;
+                const dist = Math.hypot(dx, dy);
+                const band = Math.exp(-Math.pow((dist - sw.rad) / 0.16, 2.0));
+                if (band > 0.02) {
+                  const moonEnv = Math.min(sw.env, 1.75);
+                  if (kind[i] === 1) {
+                    const breath = band * moonEnv * 3.6 * dt;
+                    offVel[i3] += snx * breath;
+                    offVel[i3 + 1] += sny * breath;
+                    offVel[i3 + 2] += snz * breath;
+                    swellHighlight = Math.max(
+                      swellHighlight,
+                      Math.min(0.72, band * moonEnv * 0.48 * visOcc)
+                    );
+                  } else {
+                    const rLen = Math.hypot(wx, wy, wz) || 1;
+                    const flutter = band * moonEnv * 2.6 * dt;
+                    offVel[i3] += (wx / rLen) * flutter;
+                    offVel[i3 + 1] += (wy / rLen) * flutter;
+                    offVel[i3 + 2] += (wz / rLen) * flutter;
+                    swellHighlight = Math.max(
+                      swellHighlight,
+                      Math.min(0.76, band * moonEnv * 0.52 * visOcc)
+                    );
+                  }
                 }
-              }, 400 + Math.random() * 600);
-            }, 100 + dotIndex * 30 + letterIndex * 120);
-          });
-        });
-      },
-    },
-
-    // Particle background
-    particles: {
-      canvas: null,
-      ctx: null,
-      particles: [],
-      mouseX: null,
-      mouseY: null,
-      lastTimestamp: 0,
-
-      init() {
-        this.canvas = document.getElementById("particle-background");
-        if (!this.canvas) return;
-
-        this.ctx = this.canvas.getContext("2d");
-        this.setupCanvas();
-        this.initializeParticles();
-        this.setupMouseTracking();
-
-        // Start animation
-        requestAnimationFrame(this.animate.bind(this));
-      },
-
-      setupCanvas() {
-        // Set canvas size
-        const resizeCanvas = () => {
-          this.canvas.width = window.innerWidth;
-          this.canvas.height = window.innerHeight;
-        };
-
-        // Initial sizing and resize listener
-        resizeCanvas();
-        window.addEventListener(
-          "resize",
-          Portfolio.utils.throttle(resizeCanvas, 100)
-        );
-      },
-
-      initializeParticles() {
-        // Clear existing particles
-        this.particles = [];
-
-        // Adaptive settings based on device
-        const isLowEnd = Portfolio.utils.isLowEndDevice();
-
-        const particleCount = isLowEnd
-          ? Math.min(window.innerWidth / 20, 50)
-          : Math.min(
-            window.innerWidth / 12,
-            Portfolio.config.particles.baseCount
-          );
-
-        this.connectionDistance = isLowEnd
-          ? 120
-          : Portfolio.config.particles.connectionDistance;
-
-        this.particleSpeed = isLowEnd ? 0.1 : Portfolio.config.particles.speed;
-
-        // Create particles
-        for (let i = 0; i < particleCount; i++) {
-          this.particles.push(new this.Particle());
-        }
-      },
-
-      // Particle definition
-      Particle: function () {
-        this.x = Math.random() * Portfolio.effects.particles.canvas.width;
-        this.y = Math.random() * Portfolio.effects.particles.canvas.height;
-        this.size = Math.random() * 1.5 + 0.5;
-        this.speedX =
-          (Math.random() - 0.5) * Portfolio.effects.particles.particleSpeed;
-        this.speedY =
-          (Math.random() - 0.5) * Portfolio.effects.particles.particleSpeed;
-        this.alpha = Math.random() * 0.5 + 0.2;
-
-        // Update particle
-        this.update = function () {
-          // Move particle
-          this.x += this.speedX;
-          this.y += this.speedY;
-
-          // Bounce off edges
-          if (this.x < 0 || this.x > Portfolio.effects.particles.canvas.width) {
-            this.speedX *= -1;
-          }
-
-          if (
-            this.y < 0 ||
-            this.y > Portfolio.effects.particles.canvas.height
-          ) {
-            this.speedY *= -1;
-          }
-
-          // Mouse interaction
-          if (
-            Portfolio.effects.particles.mouseX &&
-            Portfolio.effects.particles.mouseY
-          ) {
-            const dx = Portfolio.effects.particles.mouseX - this.x;
-            const dy = Portfolio.effects.particles.mouseY - this.y;
-            const distance = Math.sqrt(dx * dx + dy * dy);
-
-            if (distance < Portfolio.config.particles.mouseRadius) {
-              const force =
-                (Portfolio.config.particles.mouseRadius - distance) /
-                Portfolio.config.particles.mouseRadius;
-              const directionX = dx / distance || 0;
-              const directionY = dy / distance || 0;
-
-              // Apply repulsion
-              this.x -= directionX * force * 1.5;
-              this.y -= directionY * force * 1.5;
+              }
             }
-          }
-        };
 
-        // Draw particle
-        this.draw = function () {
-          Portfolio.effects.particles.ctx.beginPath();
-          Portfolio.effects.particles.ctx.arc(
-            this.x,
-            this.y,
-            this.size,
-            0,
-            Math.PI * 2
-          );
-          Portfolio.effects.particles.ctx.fillStyle = `rgba(255, 255, 255, ${this.alpha})`;
-          Portfolio.effects.particles.ctx.fill();
-        };
-      },
-
-      setupMouseTracking() {
-        // Only track mouse on non-touch devices
-        if (!Portfolio.utils.isTouchDevice()) {
-          window.addEventListener(
-            "mousemove",
-            Portfolio.utils.throttle((e) => {
-              this.mouseX = e.clientX;
-              this.mouseY = e.clientY;
-            })
-          );
-
-          window.addEventListener("mouseleave", () => {
-            this.mouseX = null;
-            this.mouseY = null;
-          });
-        }
-      },
-
-      // Draw connections between particles
-      connectParticles() {
-        for (let i = 0; i < this.particles.length; i++) {
-          for (let j = i + 1; j < this.particles.length; j++) {
-            const dx = this.particles[i].x - this.particles[j].x;
-            const dy = this.particles[i].y - this.particles[j].y;
-
-            // Fast distance check
-            const squareDistance = dx * dx + dy * dy;
-            const squareConnectionDistance =
-              this.connectionDistance * this.connectionDistance;
-
-            if (squareDistance < squareConnectionDistance) {
-              const distance = Math.sqrt(squareDistance);
-              const opacity = 1 - distance / this.connectionDistance;
-
-              this.ctx.strokeStyle = `rgba(255, 255, 255, ${opacity * 0.15})`;
-              this.ctx.lineWidth = 0.5;
-
-              this.ctx.beginPath();
-              this.ctx.moveTo(this.particles[i].x, this.particles[i].y);
-              this.ctx.lineTo(this.particles[j].x, this.particles[j].y);
-              this.ctx.stroke();
+            let ox = offPos[i3] + offVel[i3] * dt;
+            let oy = offPos[i3 + 1] + offVel[i3 + 1] * dt;
+            let oz = offPos[i3 + 2] + offVel[i3 + 2] * dt;
+            const olen = Math.hypot(ox, oy, oz);
+            if (olen > 0.18) {
+              const inv = 0.18 / olen;
+              ox *= inv;
+              oy *= inv;
+              oz *= inv;
             }
+            offPos[i3] = ox;
+            offPos[i3 + 1] = oy;
+            offPos[i3 + 2] = oz;
           }
         }
-      },
 
-      // Animation loop with frame rate control
-      animate(timestamp) {
-        // Calculate elapsed time
-        const isLowEnd = Portfolio.utils.isLowEndDevice();
-        const targetFPS = isLowEnd ? 30 : 60;
-        const frameInterval = 1000 / targetFPS;
-        const elapsed = timestamp - this.lastTimestamp;
+        const i7 = i * 7;
+        ptData[i7] = tx + offPos[i3];
+        ptData[i7 + 1] = ty + offPos[i3 + 1];
+        ptData[i7 + 2] = tz + offPos[i3 + 2];
+        const sizeBoost = kind[i] === 0 ? 0.2 : 0.1;
+        ptData[i7 + 3] = curSize * (1 + swellHighlight * sizeBoost);
+        ptData[i7 + 4] = Math.min(1.0, curAlpha + swellHighlight);
+        ptData[i7 + 5] = Math.min(1.0, curTone + swellHighlight * 0.5);
+        ptData[i7 + 6] = curBokeh;
+      }
 
-        // Only render if enough time has passed
-        if (elapsed > frameInterval || this.lastTimestamp === 0) {
-          this.lastTimestamp = timestamp - (elapsed % frameInterval);
+      // Update liquid-silver micro-starburst particle pool
+      const bDamp = Math.exp(-1.25 * dt);
+      for (let k = 0; k < BURST_COUNT; k++) {
+        const i7 = (TOTAL + k) * 7;
+        if (!reducedMotion && bLife[k] > 0 && bAge[k] < bLife[k]) {
+          bAge[k] += dt;
+          const ang = bCurl[k] * dt;
+          const c = Math.cos(ang);
+          const s = Math.sin(ang);
+          const vx0 = bVelX[k];
+          const vy0 = bVelY[k];
+          let vx = vx0 * c - vy0 * s;
+          let vy = vx0 * s + vy0 * c;
 
-          // Clear and redraw
-          this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+          const gx = moonAspectX - bPosX[k];
+          const gy = moonAspectY - bPosY[k];
+          const gDist = Math.max(Math.hypot(gx, gy), 0.2);
+          const gPull = 0.28 * dt;
+          vx = (vx + (gx / gDist) * gPull) * bDamp;
+          vy = (vy + (gy / gDist) * gPull) * bDamp;
 
-          // Update and draw particles
-          for (const particle of this.particles) {
-            particle.update();
-            particle.draw();
-          }
+          bVelX[k] = vx;
+          bVelY[k] = vy;
+          bPosX[k] += vx * dt;
+          bPosY[k] += vy * dt;
 
-          // Connect particles
-          this.connectParticles();
+          const t = bAge[k] / bLife[k];
+          const fade = smoothstep(0.0, 0.04, t) * Math.pow(1 - t, 1.45);
+          const glint = 0.82 + 0.18 * Math.sin(elapsed * 14 + bPhase[k]);
+          ptData[i7] = bPosX[k];
+          ptData[i7 + 1] = bPosY[k];
+          ptData[i7 + 2] = 0.0;
+          ptData[i7 + 3] = bSize[k] * (0.75 + 0.35 * (1 - t));
+          ptData[i7 + 4] = fade * glint;
+          ptData[i7 + 5] = bTone[k];
+          ptData[i7 + 6] = bBokeh[k];
+        } else {
+          ptData[i7] = 99.0;
+          ptData[i7 + 1] = 99.0;
+          ptData[i7 + 2] = 0.0;
+          ptData[i7 + 3] = 1.0;
+          ptData[i7 + 4] = 0.0;
+          ptData[i7 + 5] = 0.5;
+          ptData[i7 + 6] = 0.0;
         }
+      }
 
-        // Continue animation
-        requestAnimationFrame(this.animate.bind(this));
-      },
-    },
-  },
+      // Draw 0: Obsidian-Titanium volumetric atmosphere locked to #moonAnchor
+      gl.disable(gl.BLEND);
+      gl.useProgram(bgProg);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bgBuf);
+      gl.enableVertexAttribArray(bgLoc.pos);
+      gl.vertexAttribPointer(bgLoc.pos, 2, gl.FLOAT, false, 0, 0);
+      gl.uniform2f(bgLoc.res, canvas.width, canvas.height);
+      gl.uniform1f(bgLoc.aspect, aspect);
+      gl.uniform2f(bgLoc.center, centerNdcX, centerNdcY);
+      gl.uniform1f(bgLoc.ndcRadius, ndcRadius);
+      gl.uniform1f(bgLoc.intro, intro);
+      gl.uniform1f(bgLoc.introScale, introScale);
+      gl.uniform1f(bgLoc.time, elapsed);
+      gl.uniform3f(bgLoc.lightDir, sx, sy, sz);
+      gl.uniform2f(bgLoc.pointer, smoothPtrX, smoothPtrY);
+      gl.uniform1f(bgLoc.ptrActive, reducedMotion ? 0 : smoothPtrActive);
+      const ripUniforms = [bgLoc.rip0, bgLoc.rip1, bgLoc.rip2, bgLoc.rip3];
+      for (let k = 0; k < 4; k++) {
+        const sw = !reducedMotion ? shockwaves[k] : null;
+        if (sw) {
+          gl.uniform4f(ripUniforms[k], sw.x, sw.y, sw.rad, sw.env);
+        } else {
+          gl.uniform4f(ripUniforms[k], 0.5, 0.5, 0.0, 0.0);
+        }
+      }
+      gl.uniform4f(
+        bgLoc.hold,
+        holdX,
+        holdY,
+        reducedMotion ? 0 : holdStrength,
+        reducedMotion ? 0 : holdCharge
+      );
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-  // Functional elements
-  functionality: {
-    // Cryptocurrency donation
-    cryptoDonate: {
-      init() {
-        // Add copy functionality for donate buttons
-        const donateButtons = document.querySelectorAll(".eth-donate-btn");
-        donateButtons.forEach((btn) => {
-          btn.addEventListener("click", this.copyAddressToClipboard);
-        });
-      },
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
 
-      copyAddressToClipboard(event) {
-        event.preventDefault();
+      // Draw 1: Two depth-shaded luminous titanium orbital arcs around #moonAnchor
+      let lv = 0;
+      const pushSeg = (p0, p1) => {
+        lineData[lv++] = p0[0];
+        lineData[lv++] = p0[1];
+        lineData[lv++] = p0[2];
+        lineData[lv++] = p0[3];
+        lineData[lv++] = p1[0];
+        lineData[lv++] = p1[1];
+        lineData[lv++] = p1[2];
+        lineData[lv++] = p1[3];
+      };
 
-        // Get wallet address
-        const address = event.currentTarget.getAttribute("data-address");
+      const ringPt = (ang, rc, rt) => {
+        const rx0 = Math.cos(ang) * rc.rad;
+        const rz0 = Math.sin(ang) * rc.rad;
+        const ty = -rz0 * rt.sxR;
+        const tz = rz0 * rt.cxR;
+        const rx1 = rx0 * rt.czR - ty * rt.szR;
+        const ry1 = rx0 * rt.szR + ty * rt.czR;
+        const xw = rx1 * cy + tz * syRot;
+        const zw = -rx1 * syRot + tz * cy;
+        const yw = ry1 * cx - zw * sxRot;
+        const zw2 = ry1 * sxRot + zw * cx;
 
-        // Copy to clipboard
-        navigator.clipboard
-          .writeText(address)
-          .then(() => {
-            // Show notification
-            const notification = document.getElementById("copyNotification");
-            notification.classList.add("show");
+        const persp = CAM_D / Math.max(CAM_D - zw2, 0.6);
+        const projR = Math.hypot(xw * persp, yw * persp);
+        const discMask = 1.0 - smoothstep(0.92, 1.06, projR);
+        const depthMask = smoothstep(0.02, -0.22, zw2);
+        const occ = 1.0 - discMask * depthMask * 0.94;
+        const depthShade = 0.42 + 0.78 * smoothstep(-rc.rad, rc.rad, zw2);
+        return [xw, yw, zw2, rc.alpha * depthShade * occ];
+      };
 
-            // Hide notification after delay
-            setTimeout(() => {
-              notification.classList.remove("show");
-            }, 3000);
-          })
-          .catch((err) => {
-            console.error("Failed to copy address: ", err);
-            alert("Failed to copy cryptocurrency address. Please try again.");
-          });
+      for (let rIdx = 0; rIdx < ringConfigs.length; rIdx++) {
+        const rc = ringConfigs[rIdx];
+        const rt = ringTilts[rIdx];
+        for (let k = 0; k < RING_SEGS; k++) {
+          const a0 = (k / RING_SEGS) * Math.PI * 2;
+          const a1 = ((k + 1) / RING_SEGS) * Math.PI * 2;
+          pushSeg(ringPt(a0, rc, rt), ringPt(a1, rc, rt));
+        }
+      }
 
-        // Add visual feedback
-        Portfolio.effects.magnetic.createRipple(event.currentTarget, event);
-      },
-    },
-  },
-};
+      gl.useProgram(lineProg);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, lineData.subarray(0, lv), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(lnLoc.pos);
+      gl.vertexAttribPointer(lnLoc.pos, 3, gl.FLOAT, false, 16, 0);
+      gl.enableVertexAttribArray(lnLoc.alpha);
+      gl.vertexAttribPointer(lnLoc.alpha, 1, gl.FLOAT, false, 16, 12);
+      gl.uniform2f(lnLoc.center, centerNdcX, centerNdcY);
+      gl.uniform1f(lnLoc.aspect, aspect);
+      gl.uniform1f(lnLoc.ndcRadius, ndcRadius);
+      gl.uniform1f(lnLoc.introScale, introScale);
+      gl.uniform1f(lnLoc.introAlpha, intro);
+      gl.drawArrays(gl.LINES, 0, lv / 4);
 
-// Initialize the portfolio
-Portfolio.init();
+      // Draw 2: Deep-field ambient stars + #moonAnchor-locked lunar sphere & ring particles
+      gl.useProgram(ptProg);
+      gl.bindBuffer(gl.ARRAY_BUFFER, ptBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, ptData, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(ptLoc.pos);
+      gl.vertexAttribPointer(ptLoc.pos, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(ptLoc.size);
+      gl.vertexAttribPointer(ptLoc.size, 1, gl.FLOAT, false, 28, 12);
+      gl.enableVertexAttribArray(ptLoc.alpha);
+      gl.vertexAttribPointer(ptLoc.alpha, 1, gl.FLOAT, false, 28, 16);
+      gl.enableVertexAttribArray(ptLoc.tone);
+      gl.vertexAttribPointer(ptLoc.tone, 1, gl.FLOAT, false, 28, 20);
+      gl.enableVertexAttribArray(ptLoc.bokeh);
+      gl.vertexAttribPointer(ptLoc.bokeh, 1, gl.FLOAT, false, 28, 24);
+      gl.uniform1f(ptLoc.aspect, aspect);
+      gl.uniform1f(ptLoc.dpr, dpr);
+
+      // Stars across full viewport
+      gl.uniform2f(ptLoc.center, 0.0, 0.0);
+      gl.uniform1f(ptLoc.ndcRadius, 0.95);
+      gl.uniform1f(ptLoc.introScale, 1.0);
+      gl.uniform1f(ptLoc.introAlpha, intro);
+      gl.drawArrays(gl.POINTS, 0, STAR_COUNT);
+
+      // Lunar sphere & rings locked to #moonAnchor
+      gl.uniform2f(ptLoc.center, centerNdcX, centerNdcY);
+      gl.uniform1f(ptLoc.ndcRadius, ndcRadius);
+      gl.uniform1f(ptLoc.introScale, introScale);
+      gl.uniform1f(ptLoc.introAlpha, intro);
+      gl.drawArrays(gl.POINTS, STAR_COUNT, MOON_COUNT);
+
+      // Liquid-silver micro-starburst particles in full-screen aspect-NDC
+      gl.uniform2f(ptLoc.center, 0.0, 0.0);
+      gl.uniform1f(ptLoc.ndcRadius, 1.0);
+      gl.uniform1f(ptLoc.introScale, 1.0);
+      gl.uniform1f(ptLoc.introAlpha, 1.0);
+      gl.drawArrays(gl.POINTS, STAR_COUNT + MOON_COUNT, BURST_COUNT);
+    }
+
+    function loop(now) {
+      const rawDt = (now - lastNow) * 0.001;
+      lastNow = now;
+      const dt = rawDt > 0.25 ? 0.016 : clamp(rawDt, 0.001, 0.033);
+      if (!document.hidden) {
+        simTime += dt;
+        introTime = Math.min(1.0, introTime + dt);
+        renderFrame(dt);
+      }
+      rafId = requestAnimationFrame(loop);
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        holdActive = false;
+        holdLockFired = false;
+        holdTime = 0;
+        holdCharge = 0;
+        holdStrength = 0;
+        sound.silence();
+        endDrag(null, false);
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        lastNow = performance.now();
+        smoothPtrX = pointerNormX;
+        smoothPtrY = pointerNormY;
+        prevSmoothPtrX = smoothPtrX;
+        prevSmoothPtrY = smoothPtrY;
+        ptrVelX = 0;
+        ptrVelY = 0;
+        if (!reducedMotion && !rafId) {
+          rafId = requestAnimationFrame(loop);
+        }
+      }
+    });
+
+    resize();
+    if (reducedMotion) {
+      renderFrame(0.016);
+    } else {
+      lastNow = performance.now();
+      rafId = requestAnimationFrame(loop);
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    initEthCopy();
+    initNavDock();
+    initQuietChrome();
+    initSoundToggle();
+    initWebGLParticleMoon();
+  });
+})();
