@@ -1380,6 +1380,21 @@
     let lastClickTime = 0;
     let clickCombo = 0;
 
+    const opticalCursor =
+      !isTouch && !reducedMotion
+        ? document.getElementById("opticalCursor")
+        : null;
+    let cursorVisible = false;
+    let cursorOverUi = false;
+    let cursorOverMoon = false;
+    let cursorTargetX = 0;
+    let cursorTargetY = 0;
+    let cursorX = 0;
+    let cursorY = 0;
+    let cursorScale = 1;
+    let cursorReleasePulse = 0;
+    let cursorState = "idle";
+
     window.__moonState = () => ({
       simTime,
       rotY: lastRotY,
@@ -1390,6 +1405,11 @@
       dragVelX,
       holdTime,
       holdCharge,
+      cursor: {
+        visible: cursorVisible,
+        scale: cursorScale,
+        state: cursorState,
+      },
       activeWaves: shockwaves.map((s) => ({
         rad: s.rad,
         maxRad: s.maxRad,
@@ -1507,28 +1527,42 @@
     function updateHoverCursor(clientX, clientY, target) {
       if (isTouch || reducedMotion) return;
       if (isDragging) {
+        cursorOverUi = false;
         document.body.style.cursor = "grabbing";
         return;
       }
       if (isOverInteractive(target)) {
+        cursorOverUi = true;
+        cursorOverMoon = false;
         document.body.style.cursor = "";
         return;
       }
+      cursorOverUi = false;
       const nx = (clientX / Math.max(window.innerWidth, 1)) * 2 - 1;
       const ny = (1 - clientY / Math.max(window.innerHeight, 1)) * 2 - 1;
       const lxLocal = ((nx - centerNdcX) * aspect) / Math.max(ndcRadius, 0.01);
       const lyLocal = (ny - centerNdcY) / Math.max(ndcRadius, 0.01);
-      document.body.style.cursor =
-        Math.hypot(lxLocal, lyLocal) < 1.55 ? "grab" : "";
+      cursorOverMoon = Math.hypot(lxLocal, lyLocal) < 1.55;
+      document.body.style.cursor = cursorOverMoon ? "grab" : "";
     }
 
     window.addEventListener("pointermove", (e) => {
       pointerNormX = e.clientX / Math.max(window.innerWidth, 1);
       pointerNormY = 1 - e.clientY / Math.max(window.innerHeight, 1);
       pointerActive = true;
+      if (opticalCursor && e.pointerType !== "touch") {
+        if (!cursorVisible) {
+          cursorX = e.clientX;
+          cursorY = e.clientY;
+        }
+        cursorVisible = true;
+        cursorTargetX = e.clientX;
+        cursorTargetY = e.clientY;
+      }
 
       if (isPointerDown && !reducedMotion) {
         if (!isDragging) {
+          cursorOverUi = isOverInteractive(e.target);
           if (Math.hypot(e.clientX - downX, e.clientY - downY) >= DRAG_THRESHOLD) {
             isDragging = true;
             holdActive = false;
@@ -1573,6 +1607,15 @@
     });
 
     window.addEventListener("pointerdown", (e) => {
+      if (opticalCursor && e.pointerType !== "touch") {
+        cursorTargetX = e.clientX;
+        cursorTargetY = e.clientY;
+        if (!cursorVisible) {
+          cursorX = e.clientX;
+          cursorY = e.clientY;
+          cursorVisible = true;
+        }
+      }
       if (e.pointerType === "mouse" && e.button !== 0) return;
       if (isOverInteractive(e.target)) return;
       if (reducedMotion) return;
@@ -1637,6 +1680,7 @@
           dragVelY += clamp(lxLocal * (0.22 + ch * 0.24), -0.46, 0.46);
         }
         sound.playRelease(nx, ch, clickCombo, onMoon);
+        cursorReleasePulse = 0.22 + ch * 0.16;
       }
       if (e) {
         updateHoverCursor(e.clientX, e.clientY, e.target);
@@ -1647,7 +1691,13 @@
 
     window.addEventListener("pointerup", (e) => endDrag(e, true));
     window.addEventListener("pointercancel", (e) => endDrag(e, false));
-    window.addEventListener("blur", () => endDrag(null, false));
+    document.addEventListener("pointerleave", () => {
+      cursorVisible = false;
+    });
+    window.addEventListener("blur", () => {
+      cursorVisible = false;
+      endDrag(null, false);
+    });
 
     window.addEventListener("resize", () => {
       resize();
@@ -1744,6 +1794,51 @@
           holdStrength = 0;
           holdCharge = 0;
         }
+      }
+      if (opticalCursor) {
+        let nextState = "idle";
+        let targetScale = 1.0;
+        let targetOpacity = cursorVisible ? 0.74 : 0;
+
+        if (isDragging) {
+          nextState = "drag";
+          targetScale = 0.88;
+          targetOpacity = cursorVisible ? 0.9 : 0;
+        } else if (holdActive && !reducedMotion) {
+          nextState = "charge";
+          targetScale = 0.96 - holdCharge * 0.4;
+          targetOpacity = cursorVisible ? 0.84 + holdCharge * 0.16 : 0;
+        } else if (cursorOverUi) {
+          nextState = "ui";
+          targetScale = 0.72;
+          targetOpacity = cursorVisible ? 0.3 : 0;
+        } else if (cursorOverMoon) {
+          nextState = "moon";
+          targetScale = 1.34;
+          targetOpacity = cursorVisible ? 0.88 : 0;
+        }
+
+        cursorReleasePulse *= Math.exp(-10 * dt);
+        const posFollow = 1 - Math.exp(-(isDragging ? 22 : 13) * dt);
+        const scaleFollow = 1 - Math.exp(-14 * dt);
+        cursorX += (cursorTargetX - cursorX) * posFollow;
+        cursorY += (cursorTargetY - cursorY) * posFollow;
+        cursorScale +=
+          (targetScale + cursorReleasePulse - cursorScale) * scaleFollow;
+
+        if (cursorState !== nextState) {
+          cursorState = nextState;
+          opticalCursor.dataset.state = nextState;
+        }
+        opticalCursor.style.opacity = String(targetOpacity);
+        opticalCursor.style.transform =
+          "translate3d(" +
+          cursorX.toFixed(2) +
+          "px," +
+          cursorY.toFixed(2) +
+          "px,0) scale(" +
+          cursorScale.toFixed(3) +
+          ")";
       }
       sound.updateSpin(
         reducedMotion ? 0 : Math.hypot(dragVelY, dragVelX),
@@ -2299,6 +2394,7 @@
 
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
+        cursorVisible = false;
         holdActive = false;
         holdLockFired = false;
         holdTime = 0;

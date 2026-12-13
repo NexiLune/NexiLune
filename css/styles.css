@@ -73,6 +73,61 @@ body {
   }
 }
 
+.optical-cursor {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  border-radius: 999px;
+  border: 1px solid rgba(220, 226, 236, 0.34);
+  box-shadow:
+    0 0 14px rgba(220, 226, 236, 0.1),
+    inset 0 0 8px rgba(220, 226, 236, 0.05);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+  transition:
+    opacity 220ms var(--ease-calm),
+    border-color 180ms var(--ease-calm),
+    box-shadow 180ms var(--ease-calm);
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 769px) {
+  .optical-cursor {
+    display: block;
+  }
+}
+
+.optical-cursor[data-state="moon"] {
+  border-color: rgba(235, 242, 255, 0.46);
+  box-shadow:
+    0 0 18px rgba(220, 226, 236, 0.14),
+    inset 0 0 10px rgba(220, 226, 236, 0.06);
+}
+
+.optical-cursor[data-state="drag"] {
+  border-color: rgba(244, 247, 252, 0.58);
+  box-shadow:
+    0 0 16px rgba(235, 242, 255, 0.18),
+    inset 0 0 8px rgba(235, 242, 255, 0.08);
+}
+
+.optical-cursor[data-state="charge"] {
+  border-color: rgba(244, 247, 252, 0.82);
+  box-shadow:
+    0 0 20px rgba(244, 247, 252, 0.3),
+    inset 0 0 10px rgba(244, 247, 252, 0.14);
+}
+
+.optical-cursor[data-state="ui"] {
+  border-color: rgba(220, 226, 236, 0.22);
+  box-shadow: none;
+}
+
 .sound-toggle {
   position: fixed;
   left: 24px;
@@ -545,5 +600,9 @@ body {
   .eth-copy[data-copied="true"] .check-path {
     animation: none;
     stroke-dashoffset: 0;
+  }
+
+  .optical-cursor {
+    display: none;
   }
 }
