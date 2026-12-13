@@ -1333,10 +1333,34 @@
     let lastDragX = 0;
     let lastDragY = 0;
     let lastDragTime = 0;
-    let targetDragY = 0;
-    let targetDragX = 0;
-    let dragOffsetY = 0;
-    let dragOffsetX = 0;
+    let tqx = 0,
+      tqy = 0,
+      tqz = 0,
+      tqw = 1;
+    let sqx = 0,
+      sqy = 0,
+      sqz = 0,
+      sqw = 1;
+
+    function applyWorldDeltaToTarget(dAngX, dAngY) {
+      const ang = Math.hypot(dAngX, dAngY);
+      if (ang < 1e-7) return;
+      const inv = 1 / ang;
+      const half = ang * 0.5;
+      const s = Math.sin(half);
+      const dx = dAngX * inv * s;
+      const dy = dAngY * inv * s;
+      const dw = Math.cos(half);
+      const nx = dw * tqx + dx * tqw + dy * tqz;
+      const ny = dw * tqy - dx * tqz + dy * tqw;
+      const nz = dw * tqz + dx * tqy - dy * tqx;
+      const nw = dw * tqw - dx * tqx - dy * tqy;
+      const len = Math.hypot(nx, ny, nz, nw) || 1;
+      tqx = nx / len;
+      tqy = ny / len;
+      tqz = nz / len;
+      tqw = nw / len;
+    }
     let dragVelY = 0;
     let dragVelX = 0;
     let dragBlend = 0;
@@ -1360,6 +1384,7 @@
       simTime,
       rotY: lastRotY,
       rotX: lastRotX,
+      quat: [sqx, sqy, sqz, sqw],
       isDragging,
       dragVelY,
       dragVelX,
@@ -1526,15 +1551,15 @@
         const moonPx = Math.max(ndcRadius * window.innerHeight, 200);
         const radPerPx = 2.15 / moonPx;
         const dAngY = clamp(dx * radPerPx, -0.35, 0.35);
-        const dAngX = clamp(dy * radPerPx, -0.25, 0.25);
+        const dAngX = clamp(dy * radPerPx, -0.35, 0.35);
 
-        const xHeadroom = Math.max(0.08, 1 - Math.abs(targetDragX) / 1.12);
-        targetDragY += dAngY;
-        targetDragX = clamp(targetDragX + dAngX * xHeadroom, -1.08, 1.08);
+        applyWorldDeltaToTarget(dAngX, dAngY);
+        lastRotY += dAngY;
+        lastRotX += dAngX;
 
         if (dtMove < 0.12) {
           const instVelY = clamp(dAngY / dtMove, -5.5, 5.5);
-          const instVelX = clamp(dAngX / dtMove, -3.5, 3.5);
+          const instVelX = clamp(dAngX / dtMove, -5.5, 5.5);
           dragVelY = dragVelY * 0.65 + instVelY * 0.35;
           dragVelX = dragVelX * 0.65 + instVelX * 0.35;
         }
@@ -1561,8 +1586,10 @@
       lastDragTime = performance.now();
       dragVelX *= 0.2;
       dragVelY *= 0.2;
-      targetDragY = dragOffsetY;
-      targetDragX = dragOffsetX;
+      tqx = sqx;
+      tqy = sqy;
+      tqz = sqz;
+      tqw = sqw;
       holdActive = true;
       holdLockFired = false;
       holdTime = 0;
@@ -1669,18 +1696,27 @@
           parallaxY += ((smoothPtrX - 0.5) * 0.22 - parallaxY) * pFollow;
           parallaxX += ((smoothPtrY - 0.5) * 0.15 - parallaxX) * pFollow;
 
-          targetDragY += dragVelY * dt;
-          targetDragX = clamp(targetDragX + dragVelX * dt, -1.08, 1.08);
+          const stepX = dragVelX * dt;
+          const stepY = (dragVelY + 0.085) * dt;
+          applyWorldDeltaToTarget(stepX, stepY);
+          lastRotX += stepX;
+          lastRotY += stepY;
           const velDecay = Math.exp(-2.1 * dt);
           dragVelY *= velDecay;
           dragVelX *= velDecay;
-          targetDragX *= Math.exp(
-            (-0.42 * dt) / (1 + Math.abs(dragVelX) * 3)
-          );
         }
         const follow = 1 - Math.exp(-(isDragging ? 22 : 16) * dt);
-        dragOffsetY += (targetDragY - dragOffsetY) * follow;
-        dragOffsetX += (targetDragX - dragOffsetX) * follow;
+        const dotQ = sqx * tqx + sqy * tqy + sqz * tqz + sqw * tqw;
+        const signQ = dotQ < 0 ? -1 : 1;
+        const rx = sqx + (tqx * signQ - sqx) * follow;
+        const ry = sqy + (tqy * signQ - sqy) * follow;
+        const rz = sqz + (tqz * signQ - sqz) * follow;
+        const rw = sqw + (tqw * signQ - sqw) * follow;
+        const rLenQ = Math.hypot(rx, ry, rz, rw) || 1;
+        sqx = rx / rLenQ;
+        sqy = ry / rLenQ;
+        sqz = rz / rLenQ;
+        sqw = rw / rLenQ;
       }
 
       // Pointer position in #moonAnchor local sphere space
@@ -1726,20 +1762,32 @@
         sw.env = smoothstep(0.0, 0.05, p) * Math.pow(1 - p, 1.32) * sw.strength;
       }
 
-      const rotY =
-        elapsed * 0.085 +
-        parallaxY +
-        (reducedMotion ? 0 : dragOffsetY);
-      const rotX =
-        parallaxX +
-        (reducedMotion ? 0 : dragOffsetX);
-      lastRotY = rotY;
-      lastRotX = rotX;
-
-      const cy = Math.cos(rotY),
-        syRot = Math.sin(rotY);
-      const cx = Math.cos(rotX),
-        sxRot = Math.sin(rotX);
+      const pAng = Math.hypot(parallaxX, parallaxY);
+      let fqx = sqx,
+        fqy = sqy,
+        fqz = sqz,
+        fqw = sqw;
+      if (pAng > 1e-6) {
+        const pInv = 1 / pAng;
+        const pHalf = pAng * 0.5;
+        const ps = Math.sin(pHalf);
+        const pxq = parallaxX * pInv * ps;
+        const pyq = parallaxY * pInv * ps;
+        const pwq = Math.cos(pHalf);
+        fqx = pwq * sqx + pxq * sqw + pyq * sqz;
+        fqy = pwq * sqy - pxq * sqz + pyq * sqw;
+        fqz = pwq * sqz + pxq * sqy - pyq * sqx;
+        fqw = pwq * sqw - pxq * sqx - pyq * sqy;
+      }
+      const m00 = 1 - 2 * (fqy * fqy + fqz * fqz);
+      const m01 = 2 * (fqx * fqy - fqz * fqw);
+      const m02 = 2 * (fqx * fqz + fqy * fqw);
+      const m10 = 2 * (fqx * fqy + fqz * fqw);
+      const m11 = 1 - 2 * (fqx * fqx + fqz * fqz);
+      const m12 = 2 * (fqy * fqz - fqx * fqw);
+      const m20 = 2 * (fqx * fqz - fqy * fqw);
+      const m21 = 2 * (fqy * fqz + fqx * fqw);
+      const m22 = 1 - 2 * (fqx * fqx + fqy * fqy);
 
       const starShiftX = (smoothPtrX - 0.5) * 0.10;
       const starShiftY = (smoothPtrY - 0.5) * 0.075;
@@ -1875,15 +1923,13 @@
             const ny0 = sphereNormals[si3 + 1];
             const nz0 = sphereNormals[si3 + 2];
 
-            const x1 = bx0 * cy + bz0 * syRot;
-            const z1 = -bx0 * syRot + bz0 * cy;
-            const y2 = by0 * cx - z1 * sxRot;
-            const z2 = by0 * sxRot + z1 * cx;
+            const x1 = bx0 * m00 + by0 * m01 + bz0 * m02;
+            const y2 = bx0 * m10 + by0 * m11 + bz0 * m12;
+            const z2 = bx0 * m20 + by0 * m21 + bz0 * m22;
 
-            const nx1 = nx0 * cy + nz0 * syRot;
-            const nz1 = -nx0 * syRot + nz0 * cy;
-            const ny2 = ny0 * cx - nz1 * sxRot;
-            const nz2 = ny0 * sxRot + nz1 * cx;
+            const nx1 = nx0 * m00 + ny0 * m01 + nz0 * m02;
+            const ny2 = nx0 * m10 + ny0 * m11 + nz0 * m12;
+            const nz2 = nx0 * m20 + ny0 * m21 + nz0 * m22;
             snx = nx1;
             sny = ny2;
             snz = nz2;
@@ -1939,14 +1985,9 @@
             const rbx = rx0 * rt.czR - rty * rt.szR;
             const rby = rx0 * rt.szR + rty * rt.czR;
 
-            const x1 = rbx * cy + rtz * syRot;
-            const z1 = -rbx * syRot + rtz * cy;
-            const y2 = rby * cx - z1 * sxRot;
-            const z2 = rby * sxRot + z1 * cx;
-
-            tx = x1;
-            ty = y2;
-            tz = z2;
+            tx = rbx * m00 + rby * m01 + rtz * m02;
+            ty = rbx * m10 + rby * m11 + rtz * m12;
+            tz = rbx * m20 + rby * m21 + rtz * m22;
 
             // Smooth occlusion behind projected lunar disc
             const persp = CAM_D / Math.max(CAM_D - tz, 0.6);
@@ -2168,10 +2209,9 @@
         const tz = rz0 * rt.cxR;
         const rx1 = rx0 * rt.czR - ty * rt.szR;
         const ry1 = rx0 * rt.szR + ty * rt.czR;
-        const xw = rx1 * cy + tz * syRot;
-        const zw = -rx1 * syRot + tz * cy;
-        const yw = ry1 * cx - zw * sxRot;
-        const zw2 = ry1 * sxRot + zw * cx;
+        const xw = rx1 * m00 + ry1 * m01 + tz * m02;
+        const yw = rx1 * m10 + ry1 * m11 + tz * m12;
+        const zw2 = rx1 * m20 + ry1 * m21 + tz * m22;
 
         const persp = CAM_D / Math.max(CAM_D - zw2, 0.6);
         const projR = Math.hypot(xw * persp, yw * persp);
