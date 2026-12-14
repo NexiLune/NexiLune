@@ -932,8 +932,8 @@
         float mist = mistCrest * (0.28 + 0.44 * horizonBand + 0.22 * radialMoon) * (1.0 - inside * 0.86);
         float wideAmbient = radialMoon * 0.006 * u_intro * (1.0 - inside * 0.85);
 
-        // Mist-revealing pointer sheen in cool titanium
-        float ptrReveal = exp(-distPtr2 * 3.4) * 0.052 * u_ptrActive * u_intro * (0.25 + 0.75 * mistCrest) * (1.0 - inside * 0.65);
+        // Mist-revealing pointer sheen in cool titanium (background only, never on lunar disc)
+        float ptrReveal = exp(-distPtr2 * 3.4) * 0.052 * u_ptrActive * u_intro * (0.25 + 0.75 * mistCrest) * (1.0 - inside);
 
         // Double-harmonic liquid mercury ripple wave + localized wavefront rim glint
         float rawRip =
@@ -1363,9 +1363,6 @@
     }
     let dragVelY = 0;
     let dragVelX = 0;
-    let dragBlend = 0;
-    let parallaxY = reducedMotion ? (smoothPtrX - 0.5) * 0.22 : 0;
-    let parallaxX = reducedMotion ? (smoothPtrY - 0.5) * 0.15 : 0;
     const DRAG_THRESHOLD = 5;
 
     const MAX_HOLD_SEC = 1.5;
@@ -1690,12 +1687,7 @@
 
       // Smooth rotational inertia & decoupled target tracking
       if (!reducedMotion) {
-        dragBlend += ((isDragging ? 1 : 0) - dragBlend) * (1 - Math.exp(-10 * dt));
         if (!isDragging) {
-          const pFollow = 1 - Math.exp(-3.0 * dt);
-          parallaxY += ((smoothPtrX - 0.5) * 0.22 - parallaxY) * pFollow;
-          parallaxX += ((smoothPtrY - 0.5) * 0.15 - parallaxX) * pFollow;
-
           const stepX = dragVelX * dt;
           const stepY = (dragVelY + 0.085) * dt;
           applyWorldDeltaToTarget(stepX, stepY);
@@ -1719,12 +1711,8 @@
         sqw = rw / rLenQ;
       }
 
-      // Pointer position in #moonAnchor local sphere space
       const ptrNdcX = smoothPtrX * 2 - 1;
       const ptrNdcY = smoothPtrY * 2 - 1;
-      const ptrLocalX =
-        ((ptrNdcX - centerNdcX) * aspect) / Math.max(ndcRadius, 0.01);
-      const ptrLocalY = (ptrNdcY - centerNdcY) / Math.max(ndcRadius, 0.01);
 
       const moonAspectX = centerNdcX * aspect;
       const moonAspectY = centerNdcY;
@@ -1762,36 +1750,18 @@
         sw.env = smoothstep(0.0, 0.05, p) * Math.pow(1 - p, 1.32) * sw.strength;
       }
 
-      const pAng = Math.hypot(parallaxX, parallaxY);
-      let fqx = sqx,
-        fqy = sqy,
-        fqz = sqz,
-        fqw = sqw;
-      if (pAng > 1e-6) {
-        const pInv = 1 / pAng;
-        const pHalf = pAng * 0.5;
-        const ps = Math.sin(pHalf);
-        const pxq = parallaxX * pInv * ps;
-        const pyq = parallaxY * pInv * ps;
-        const pwq = Math.cos(pHalf);
-        fqx = pwq * sqx + pxq * sqw + pyq * sqz;
-        fqy = pwq * sqy - pxq * sqz + pyq * sqw;
-        fqz = pwq * sqz + pxq * sqy - pyq * sqx;
-        fqw = pwq * sqw - pxq * sqx - pyq * sqy;
-      }
-      const m00 = 1 - 2 * (fqy * fqy + fqz * fqz);
-      const m01 = 2 * (fqx * fqy - fqz * fqw);
-      const m02 = 2 * (fqx * fqz + fqy * fqw);
-      const m10 = 2 * (fqx * fqy + fqz * fqw);
-      const m11 = 1 - 2 * (fqx * fqx + fqz * fqz);
-      const m12 = 2 * (fqy * fqz - fqx * fqw);
-      const m20 = 2 * (fqx * fqz - fqy * fqw);
-      const m21 = 2 * (fqy * fqz + fqx * fqw);
-      const m22 = 1 - 2 * (fqx * fqx + fqy * fqy);
+      const m00 = 1 - 2 * (sqy * sqy + sqz * sqz);
+      const m01 = 2 * (sqx * sqy - sqz * sqw);
+      const m02 = 2 * (sqx * sqz + sqy * sqw);
+      const m10 = 2 * (sqx * sqy + sqz * sqw);
+      const m11 = 1 - 2 * (sqx * sqx + sqz * sqz);
+      const m12 = 2 * (sqy * sqz - sqx * sqw);
+      const m20 = 2 * (sqx * sqz - sqy * sqw);
+      const m21 = 2 * (sqy * sqz + sqx * sqw);
+      const m22 = 1 - 2 * (sqx * sqx + sqy * sqy);
 
       const starShiftX = (smoothPtrX - 0.5) * 0.10;
       const starShiftY = (smoothPtrY - 0.5) * 0.075;
-      const swellAtten = 1 - dragBlend;
       const SPRING_K = 26.0;
       const SPRING_DAMP = 9.2;
       const springDamp = Math.exp(-SPRING_DAMP * dt);
@@ -2015,26 +1985,6 @@
 
             const wx = tx + offPos[i3];
             const wy = ty + offPos[i3 + 1];
-
-            // Velocity-driven silky tangential dust wake + subtle specular light catch
-            if (pointerActive && swellAtten > 0.01) {
-              const dx = wx - ptrLocalX;
-              const dy = wy - ptrLocalY;
-              const d2 = dx * dx + dy * dy;
-              const rad = 0.44;
-              if (d2 < rad * rad && ptrSpeed > 0.01) {
-                const env = Math.exp(-d2 / (rad * rad * 0.45)) * swellAtten;
-                offVel[i3] += ptrVelX * env * 0.85 * dt;
-                offVel[i3 + 1] += ptrVelY * env * 0.85 * dt;
-                offVel[i3 + 2] += ptrSpeed * env * 0.25 * dt;
-              }
-              const radLight = 0.56;
-              if (d2 < radLight * radLight) {
-                const envL =
-                  Math.exp(-d2 / (radLight * radLight * 0.45)) * swellAtten;
-                swellHighlight = envL * (0.14 + 0.14 * ptrSpeed) * visOcc;
-              }
-            }
 
             if (shockwaves.length) {
               const wz = tz + offPos[i3 + 2];
