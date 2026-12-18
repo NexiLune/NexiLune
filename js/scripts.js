@@ -60,17 +60,14 @@
     let holdLockCount = 0;
     let spinPeakGain = 0;
     let spinTickCount = 0;
-    let spinAccum = 0;
-    let lastSpinTickAt = 0;
+    let spinActiveGain = 0;
+    let spinSmooth = 0;
     let noteStep = 0;
     let lastHoverAt = 0;
 
     let holdState = null;
 
-    let spinNoise = null;
-    let spinLp = null;
-    let spinNoiseGain = null;
-    let spinPan = null;
+    let spinSub = null;
 
     const record = (name) => {
       eventsPlayed++;
@@ -400,89 +397,81 @@
       } catch (_) {}
     };
 
-    const updateSpin = (angSpeed, panNormX, dt) => {
+    const updateSpin = (angSpeed, _panNormX, dt) => {
       if (!ctx || ctx.state !== "running" || muted) {
-        spinAccum *= 0.85;
-        if (ctx && spinNoiseGain) {
+        spinSmooth = 0;
+        spinActiveGain = 0;
+        if (ctx && spinSub) {
           try {
-            spinNoiseGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.04);
+            const cTime = ctx.currentTime;
+            spinSub.gainSub.gain.setTargetAtTime(0.0001, cTime, 0.08);
+            spinSub.gainWarm.gain.setTargetAtTime(0.0001, cTime, 0.08);
           } catch (_) {}
         }
         return;
       }
 
-      if (angSpeed > 0.45) {
-        spinAccum += angSpeed * (dt || 0.016);
-        const now = performance.now();
-        if (spinAccum >= 0.28 && now - lastSpinTickAt >= 44) {
-          spinAccum = spinAccum % 0.28;
-          lastSpinTickAt = now;
-          const tVal = clamp((angSpeed - 0.45) / 4.5, 0, 1);
-          const gain = 0.015 + tVal * 0.026;
-          try {
-            const cTime = ctx.currentTime;
-            const panVal = clamp(((panNormX == null ? 0.5 : panNormX) * 2 - 1) * 0.35, -0.45, 0.45);
-            const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
-            if (pan.pan) pan.pan.setValueAtTime(panVal, cTime);
-            const dTap = ctx.createGain();
-            dTap.gain.setValueAtTime(0.92, cTime);
-            const wTap = ctx.createGain();
-            wTap.gain.setValueAtTime(0.18, cTime);
-            pan.connect(dTap);
-            pan.connect(wTap);
-            dTap.connect(dryBus);
-            wTap.connect(wetBus);
+      const stepDt = dt || 0.016;
+      const tRaw = clamp((angSpeed - 0.14) / 4.2, 0, 1);
+      const rate = tRaw > spinSmooth ? 6.5 : 2.8;
+      spinSmooth += (tRaw - spinSmooth) * (1 - Math.exp(-rate * stepDt));
+      if (spinSmooth < 0.002 && tRaw === 0) spinSmooth = 0;
 
-            const lp = ctx.createBiquadFilter();
-            lp.type = "lowpass";
-            lp.frequency.setValueAtTime(620 + tVal * 380, cTime);
-            lp.connect(pan);
+      const curve = Math.pow(spinSmooth, 1.35);
+      spinActiveGain = curve > 0.001 ? 0.018 * curve : 0;
+      if (spinActiveGain > spinPeakGain) spinPeakGain = spinActiveGain;
 
-            playTone(190 + tVal * 135, gain, 0.004, 0.026, lp, cTime, "sine");
-            spinTickCount++;
-            if (gain > spinPeakGain) spinPeakGain = gain;
-          } catch (_) {}
-        }
-      } else {
-        spinAccum *= 0.85;
+      // Steady low gravity warmth (~73.42 Hz D2 + faint D3 octave warmth), zero pitch bend
+      if (spinActiveGain > 0 && !spinSub) {
+        try {
+          const cTime = ctx.currentTime;
+          const flt = ctx.createBiquadFilter();
+          flt.type = "lowpass";
+          flt.frequency.setValueAtTime(180, cTime);
+          flt.Q.setValueAtTime(0.65, cTime);
+
+          const dryTap = ctx.createGain();
+          dryTap.gain.setValueAtTime(0.92, cTime);
+          const wetTap = ctx.createGain();
+          wetTap.gain.setValueAtTime(0.12, cTime);
+
+          flt.connect(dryTap);
+          flt.connect(wetTap);
+          dryTap.connect(dryBus);
+          wetTap.connect(wetBus);
+
+          const oscSub = ctx.createOscillator();
+          oscSub.type = "sine";
+          oscSub.frequency.setValueAtTime(73.42, cTime);
+          const gainSub = ctx.createGain();
+          gainSub.gain.setValueAtTime(0.0001, cTime);
+          oscSub.connect(gainSub);
+          gainSub.connect(flt);
+          oscSub.start(cTime);
+
+          const oscWarm = ctx.createOscillator();
+          oscWarm.type = "sine";
+          oscWarm.frequency.setValueAtTime(146.83, cTime);
+          const gainWarm = ctx.createGain();
+          gainWarm.gain.setValueAtTime(0.0001, cTime);
+          oscWarm.connect(gainWarm);
+          gainWarm.connect(flt);
+          oscWarm.start(cTime);
+
+          spinSub = { oscSub, oscWarm, gainSub, gainWarm, flt, dryTap, wetTap };
+        } catch (_) {}
       }
 
-      const tFast = clamp((angSpeed - 1.35) / 4.2, 0, 1);
-      if (tFast <= 0 && !spinNoise) return;
-
-      try {
-        const cTime = ctx.currentTime;
-        if (!spinNoise) {
-          spinPan = makePanner(panNormX, 0);
-          spinLp = ctx.createBiquadFilter();
-          spinLp.type = "lowpass";
-          spinLp.Q.setValueAtTime(0.7, cTime);
-          spinLp.frequency.setValueAtTime(115, cTime);
-          spinNoiseGain = ctx.createGain();
-          spinNoiseGain.gain.setValueAtTime(0.0001, cTime);
-          spinNoise = ctx.createBufferSource();
-          spinNoise.buffer = noiseBuf;
-          spinNoise.loop = true;
-          spinNoise.connect(spinLp);
-          spinLp.connect(spinNoiseGain);
-          spinNoiseGain.connect(spinPan);
-          spinNoise.start(cTime);
-        }
-
-        const nGain = tFast > 0 ? Math.max(0.0001, tFast * tFast * 0.022) : 0.0001;
-        spinLp.frequency.setTargetAtTime(115 + tFast * 75, cTime, 0.05);
-        spinNoiseGain.gain.setTargetAtTime(nGain, cTime, 0.05);
-        if (spinPan && spinPan.pan) {
-          spinPan.pan.setTargetAtTime(
-            clamp(((panNormX == null ? 0.5 : panNormX) * 2 - 1) * 0.4, -0.5, 0.5),
-            cTime,
-            0.05
-          );
-        }
-        if (tFast > 0 && nGain > spinPeakGain) {
-          spinPeakGain = nGain;
-        }
-      } catch (_) {}
+      if (spinSub) {
+        try {
+          const cTime = ctx.currentTime;
+          const targetSub = curve > 0.001 ? 0.0001 + 0.018 * curve : 0.0001;
+          const targetWarm = curve > 0.001 ? 0.0001 + 0.0032 * curve : 0.0001;
+          const tau = tRaw > 0 ? 0.08 : 0.16;
+          spinSub.gainSub.gain.setTargetAtTime(targetSub, cTime, tau);
+          spinSub.gainWarm.gain.setTargetAtTime(targetWarm, cTime, tau);
+        } catch (_) {}
+      }
     };
 
     const playHover = (pillIndex) => {
@@ -562,10 +551,13 @@
 
     const silence = () => {
       stopHold();
-      spinAccum = 0;
-      if (ctx && spinNoiseGain) {
+      spinSmooth = 0;
+      spinActiveGain = 0;
+      if (ctx && spinSub) {
         try {
-          spinNoiseGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.02);
+          const cTime = ctx.currentTime;
+          spinSub.gainSub.gain.setTargetAtTime(0.0001, cTime, 0.04);
+          spinSub.gainWarm.gain.setTargetAtTime(0.0001, cTime, 0.04);
         } catch (_) {}
       }
     };
@@ -607,6 +599,7 @@
         eventsPlayed,
         lastEvent,
         holdLockCount,
+        spinActiveGain: +spinActiveGain.toFixed(5),
         spinPeakGain,
         spinTickCount,
       }),
@@ -643,14 +636,6 @@
       btn.dataset.copied = "true";
       if (live) live.textContent = "Ethereum address copied";
       sound.playCopy();
-      if (injectShockwave) {
-        const r = btn.getBoundingClientRect();
-        injectShockwave(
-          (r.left + r.width / 2) / Math.max(window.innerWidth, 1),
-          1 - (r.top + r.height / 2) / Math.max(window.innerHeight, 1),
-          0.72
-        );
-      }
       clearTimeout(timer);
       timer = setTimeout(() => {
         delete btn.dataset.copied;
@@ -711,9 +696,15 @@
       const w = itemRect.width;
       const h = itemRect.height;
       if (w <= 0 || h <= 0) return;
+      const wasInactive = !activeItem;
+      if (wasInactive) glide.style.transition = "none";
       glide.style.width = w + "px";
       glide.style.height = h + "px";
       glide.style.transform = "translate3d(" + x + "px," + y + "px,0)";
+      if (wasInactive) {
+        void glide.offsetWidth;
+        glide.style.transition = "";
+      }
       glide.style.opacity = "1";
       activeItem = item;
     };
@@ -754,27 +745,12 @@
   }
 
   function initQuietChrome() {
-    const wrap = document.getElementById("wordmarkWrap");
     const coords = document.getElementById("coords");
     const rimPills = document.querySelectorAll("[data-rim]");
 
     if (!isTouch && !reducedMotion) {
-      if (wrap) {
-        wrap.addEventListener("pointermove", (e) => {
-          const rect = wrap.getBoundingClientRect();
-          wrap.style.setProperty("--bx", e.clientX - rect.left + "px");
-        });
-      }
-
       rimPills.forEach((pill, idx) => {
-        if (!isTouch && !reducedMotion) {
-          pill.addEventListener("pointerenter", () => sound.playHover(idx));
-        }
-        pill.addEventListener("pointermove", (e) => {
-          const rect = pill.getBoundingClientRect();
-          pill.style.setProperty("--mx", e.clientX - rect.left + "px");
-          pill.style.setProperty("--my", e.clientY - rect.top + "px");
-        });
+        pill.addEventListener("pointerenter", () => sound.playHover(idx));
       });
 
       if (coords) {
@@ -1106,12 +1082,13 @@
     const STAR_COUNT = isMobile ? 240 : 520;
     const SPHERE_COUNT = isMobile ? 1700 : 3800;
     const RING_COUNT = isMobile ? 520 : 1250;
-    const MOON_COUNT = SPHERE_COUNT + RING_COUNT;
+    const DUST_COUNT = isMobile ? 28 : 54;
+    const MOON_COUNT = SPHERE_COUNT + RING_COUNT + DUST_COUNT;
     const TOTAL = STAR_COUNT + MOON_COUNT;
     const BURST_COUNT = 520;
     const CAM_D = 4.0;
 
-    // Stars [0..STAR_COUNT-1], Sphere [STAR_COUNT..STAR_COUNT+SPHERE_COUNT-1], Rings [..TOTAL-1]
+    // Stars [0..STAR_COUNT-1], Sphere [..+SPHERE_COUNT-1], Rings [..+RING_COUNT-1], Dust [..TOTAL-1]
     const basePos = new Float32Array(TOTAL * 3);
     const starNormX = new Float32Array(STAR_COUNT);
     const offPos = new Float32Array(TOTAL * 3);
@@ -1121,7 +1098,7 @@
     const sizeRand = new Float32Array(SPHERE_COUNT);
     const baseAlpha = new Float32Array(TOTAL);
     const sizes = new Float32Array(TOTAL);
-    const kind = new Uint8Array(TOTAL); // 0=star, 1=sphere, 2=ring
+    const kind = new Uint8Array(TOTAL); // 0=star, 1=sphere, 2=ring, 3=dust
 
     // Liquid-silver micro-starburst particle pool (zero GC)
     const bPosX = new Float32Array(BURST_COUNT);
@@ -1143,6 +1120,13 @@
     const ringY0 = new Float32Array(RING_COUNT);
     const ringSpeed = new Float32Array(RING_COUNT);
     const ringIdx = new Uint8Array(RING_COUNT);
+
+    // Faint foreground orbital dust (sparse soft-bokeh inertial shell)
+    const dustRad = new Float32Array(DUST_COUNT);
+    const dustAng0 = new Float32Array(DUST_COUNT);
+    const dustLat = new Float32Array(DUST_COUNT);
+    const dustSpeed = new Float32Array(DUST_COUNT);
+    const dustPhase = new Float32Array(DUST_COUNT);
 
     // Stride 7 floats (28 bytes): x, y, z, size, alpha, tone, bokeh
     const ptData = new Float32Array((TOTAL + BURST_COUNT) * 7);
@@ -1225,7 +1209,7 @@
             (0.11 + 0.94 * Math.pow(lit, 0.72) + rim * 1.45) * mariaMod[si]
           ) * backOcc;
         sizes[i] = 1.9 + lit * 2.5 + sizeRand[si];
-      } else {
+      } else if (i < STAR_COUNT + SPHERE_COUNT + RING_COUNT) {
         const ri = i - STAR_COUNT - SPHERE_COUNT;
         kind[i] = 2;
         const which = ri < RING_COUNT * 0.65 ? 0 : 1;
@@ -1254,6 +1238,26 @@
         baseAlpha[i] =
           (which === 0 ? 0.26 : 0.16) + rand() * (which === 0 ? 0.52 : 0.36);
         sizes[i] = 1.35 + rand() * 1.75;
+      } else {
+        const di = i - STAR_COUNT - SPHERE_COUNT - RING_COUNT;
+        kind[i] = 3;
+        const rr = 1.68 + rand() * 0.78;
+        const ang = rand() * Math.PI * 2;
+        const lat = (rand() - 0.5) * 1.15;
+
+        dustRad[di] = rr;
+        dustAng0[di] = ang;
+        dustLat[di] = lat;
+        dustSpeed[di] = 0.045 + rand() * 0.055;
+        dustPhase[di] = rand() * Math.PI * 2;
+
+        const cLat = Math.cos(lat);
+        bx = Math.cos(ang) * rr * cLat;
+        by = Math.sin(lat) * rr;
+        bz = Math.sin(ang) * rr * cLat;
+
+        baseAlpha[i] = 0.055 + rand() * 0.095;
+        sizes[i] = 3.2 + rand() * 3.0;
       }
 
       basePos[i3] = bx;
@@ -1359,6 +1363,15 @@
       sqy = 0,
       sqz = 0,
       sqw = 1;
+    let prevSqx = 0,
+      prevSqy = 0,
+      prevSqz = 0,
+      prevSqw = 1;
+    // Lagged quaternion for foreground orbital dust inertial 3D parallax
+    let dqx = 0,
+      dqy = 0,
+      dqz = 0,
+      dqw = 1;
 
     function applyWorldDeltaToTarget(dAngX, dAngY) {
       const ang = Math.hypot(dAngX, dAngY);
@@ -1400,6 +1413,8 @@
       rotY: lastRotY,
       rotX: lastRotX,
       quat: [sqx, sqy, sqz, sqw],
+      dustCount: DUST_COUNT,
+      dustQuat: [dqx, dqy, dqz, dqw],
       isDragging,
       dragVelY,
       dragVelX,
@@ -1749,6 +1764,7 @@
         : Math.min(1.0, Math.hypot(ptrVelX, ptrVelY) * 0.65);
 
       // Smooth rotational inertia & decoupled target tracking
+      let spinSoundSpeed = 0;
       if (!reducedMotion) {
         if (!isDragging) {
           const stepX = dragVelX * dt;
@@ -1772,6 +1788,31 @@
         sqy = ry / rLenQ;
         sqz = rz / rLenQ;
         sqw = rw / rLenQ;
+
+        const dotPrev = Math.abs(
+          sqx * prevSqx + sqy * prevSqy + sqz * prevSqz + sqw * prevSqw
+        );
+        const frameAng = 2 * Math.acos(Math.min(1, dotPrev));
+        const rawAngSpeed = dt > 0.001 ? frameAng / dt : 0;
+        // Subtract constant idle auto-rotation (~0.085 rad/s) so resting Moon stays silent
+        spinSoundSpeed = Math.max(0, rawAngSpeed - 0.14);
+        prevSqx = sqx;
+        prevSqy = sqy;
+        prevSqz = sqz;
+        prevSqw = sqw;
+
+        const dustFollow = 1 - Math.exp(-(isDragging ? 6.2 : 3.8) * dt);
+        const dotD = dqx * sqx + dqy * sqy + dqz * sqz + dqw * sqw;
+        const signD = dotD < 0 ? -1 : 1;
+        const drx = dqx + (sqx * signD - dqx) * dustFollow;
+        const dry = dqy + (sqy * signD - dqy) * dustFollow;
+        const drz = dqz + (sqz * signD - dqz) * dustFollow;
+        const drw = dqw + (sqw * signD - dqw) * dustFollow;
+        const dLenQ = Math.hypot(drx, dry, drz, drw) || 1;
+        dqx = drx / dLenQ;
+        dqy = dry / dLenQ;
+        dqz = drz / dLenQ;
+        dqw = drw / dLenQ;
       }
 
       const ptrNdcX = smoothPtrX * 2 - 1;
@@ -1796,11 +1837,7 @@
           holdCharge = 0;
         }
       }
-      sound.updateSpin(
-        reducedMotion ? 0 : Math.hypot(dragVelY, dragVelX),
-        smoothPtrX,
-        dt
-      );
+      sound.updateSpin(spinSoundSpeed, smoothPtrX, dt);
       for (let s = shockwaves.length - 1; s >= 0; s--) {
         const sw = shockwaves[s];
         sw.age += dt;
@@ -1832,6 +1869,16 @@
       const m20 = 2 * (sqx * sqz - sqy * sqw);
       const m21 = 2 * (sqy * sqz + sqx * sqw);
       const m22 = 1 - 2 * (sqx * sqx + sqy * sqy);
+
+      const d00 = 1 - 2 * (dqy * dqy + dqz * dqz);
+      const d01 = 2 * (dqx * dqy - dqz * dqw);
+      const d02 = 2 * (dqx * dqz + dqy * dqw);
+      const d10 = 2 * (dqx * dqy + dqz * dqw);
+      const d11 = 1 - 2 * (dqx * dqx + dqz * dqz);
+      const d12 = 2 * (dqy * dqz - dqx * dqw);
+      const d20 = 2 * (dqx * dqz - dqy * dqw);
+      const d21 = 2 * (dqy * dqz + dqx * dqw);
+      const d22 = 1 - 2 * (dqx * dqx + dqy * dqy);
 
       const starShiftX = (smoothPtrX - 0.5) * 0.10;
       const starShiftY = (smoothPtrY - 0.5) * 0.075;
@@ -2013,7 +2060,7 @@
             curSize = 1.9 + lit * 2.5 + sizeRand[si];
             curTone = Math.min(1.0, 0.18 + lit * 0.82 + rim * 0.35);
             curBokeh = 0.04;
-          } else {
+          } else if (kind[i] === 2) {
             const ri = i - STAR_COUNT - SPHERE_COUNT;
             const rt = ringTilts[ringIdx[ri]];
             const ang =
@@ -2047,6 +2094,48 @@
             curBokeh = 0.16 + dof * 0.72;
             curSize = sizes[i] * (1.0 + dof * 0.55);
             curTone = 0.24 + 0.52 * smoothstep(-0.6, 1.2, tz);
+          } else {
+            const di = i - STAR_COUNT - SPHERE_COUNT - RING_COUNT;
+            const ang =
+              dustAng0[di] + (reducedMotion ? 0 : dustSpeed[di] * elapsed);
+            const rr = dustRad[di];
+            const lat = dustLat[di];
+            const cLat = Math.cos(lat);
+            const ph = dustPhase[di];
+            const bob = reducedMotion
+              ? 0
+              : Math.sin(elapsed * 0.42 + ph) * 0.045;
+
+            const dbx = Math.cos(ang) * rr * cLat;
+            const dby = Math.sin(lat) * rr + bob;
+            const dbz = Math.sin(ang) * rr * cLat;
+
+            tx = dbx * d00 + dby * d01 + dbz * d02;
+            ty = dbx * d10 + dby * d11 + dbz * d12;
+            tz = dbx * d20 + dby * d21 + dbz * d22;
+
+            // Back-of-Moon occlusion & foreground depth emphasis
+            const persp = CAM_D / Math.max(CAM_D - tz, 0.6);
+            const projR = Math.hypot(tx * persp, ty * persp);
+            const discMask = 1.0 - smoothstep(0.90, 1.08, projR);
+            const depthMask = smoothstep(0.05, -0.25, tz);
+            const dustOcc = 1.0 - discMask * depthMask * 0.96;
+
+            // Keep central title and dock calm so typography stays crisp
+            const centerCalm = 0.48 + 0.52 * smoothstep(0.18, 0.92, projR);
+            const frontVis = 0.14 + 0.86 * smoothstep(-0.35, 1.35, tz);
+            const breath = reducedMotion
+              ? 1.0
+              : 0.78 + 0.22 * Math.sin(elapsed * 0.55 + ph);
+
+            visOcc = dustOcc;
+            curAlpha = Math.min(
+              0.22,
+              baseAlpha[i] * frontVis * dustOcc * centerCalm * breath
+            );
+            curBokeh = 0.76 + 0.22 * smoothstep(-0.4, 2.2, tz);
+            curSize = sizes[i] * (0.85 + 0.55 * smoothstep(-0.5, 2.2, tz));
+            curTone = 0.36 + 0.46 * smoothstep(-0.3, 1.8, tz);
           }
 
           if (!reducedMotion) {
@@ -2086,7 +2175,7 @@
                       swellHighlight,
                       Math.min(0.72, band * moonEnv * 0.48 * visOcc)
                     );
-                  } else {
+                  } else if (kind[i] === 2) {
                     const rLen = Math.hypot(wx, wy, wz) || 1;
                     const flutter = band * moonEnv * 2.6 * dt;
                     offVel[i3] += (wx / rLen) * flutter;
@@ -2095,6 +2184,16 @@
                     swellHighlight = Math.max(
                       swellHighlight,
                       Math.min(0.76, band * moonEnv * 0.52 * visOcc)
+                    );
+                  } else {
+                    const rLen = Math.hypot(wx, wy, wz) || 1;
+                    const flutter = band * moonEnv * 1.8 * dt;
+                    offVel[i3] += (wx / rLen) * flutter;
+                    offVel[i3 + 1] += (wy / rLen) * flutter;
+                    offVel[i3 + 2] += (wz / rLen) * flutter;
+                    swellHighlight = Math.max(
+                      swellHighlight,
+                      Math.min(0.24, band * moonEnv * 0.16 * visOcc)
                     );
                   }
                 }
