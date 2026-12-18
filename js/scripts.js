@@ -59,23 +59,17 @@
     let lastEvent = "";
     let holdLockCount = 0;
     let spinPeakGain = 0;
+    let spinTickCount = 0;
+    let spinAccum = 0;
+    let lastSpinTickAt = 0;
     let noteStep = 0;
     let lastHoverAt = 0;
 
-    let holdOsc1 = null;
-    let holdOsc2 = null;
-    let holdNoise = null;
-    let holdGain1 = null;
-    let holdGain2 = null;
-    let holdNoiseGain = null;
-    let holdFilter = null;
-    let holdPan = null;
+    let holdState = null;
 
     let spinNoise = null;
-    let spinOsc = null;
-    let spinBp = null;
+    let spinLp = null;
     let spinNoiseGain = null;
-    let spinOscGain = null;
     let spinPan = null;
 
     const record = (name) => {
@@ -197,36 +191,25 @@
     };
 
     const stopHold = () => {
-      if (!ctx || !holdGain1) return;
-      const o1 = holdOsc1;
-      const o2 = holdOsc2;
-      const ns = holdNoise;
-      const g1 = holdGain1;
-      const g2 = holdGain2;
-      const gn = holdNoiseGain;
-      const flt = holdFilter;
-      const pan = holdPan;
-      holdOsc1 = holdOsc2 = holdNoise = null;
-      holdGain1 = holdGain2 = holdNoiseGain = null;
-      holdFilter = holdPan = null;
-
+      if (!ctx || !holdState) return;
+      const hs = holdState;
+      holdState = null;
       try {
         const t = ctx.currentTime;
-        g1.gain.setTargetAtTime(0.0001, t, 0.012);
-        g2.gain.setTargetAtTime(0.0001, t, 0.012);
-        gn.gain.setTargetAtTime(0.0001, t, 0.012);
+        hs.gains.forEach((g) => g.gain.setTargetAtTime(0.0001, t, 0.025));
         setTimeout(() => {
           try {
-            o1.stop();
-            o2.stop();
-            ns.stop();
-            o1.disconnect();
-            o2.disconnect();
-            ns.disconnect();
-            flt.disconnect();
-            pan.disconnect();
+            hs.oscs.forEach((o) => {
+              o.stop();
+              o.disconnect();
+            });
+            hs.gains.forEach((g) => g.disconnect());
+            hs.flt.disconnect();
+            hs.dryTap.disconnect();
+            hs.wetTap.disconnect();
+            hs.pan.disconnect();
           } catch (_) {}
-        }, 90);
+        }, 140);
       } catch (_) {}
     };
 
@@ -237,59 +220,67 @@
       if (muted) return;
       try {
         const t = c.currentTime;
-        holdFilter = c.createBiquadFilter();
-        holdFilter.type = "lowpass";
-        holdFilter.frequency.setValueAtTime(240, t);
-        holdFilter.Q.setValueAtTime(1.2, t);
-        holdPan = makePanner(nx);
-        holdFilter.connect(holdPan);
+        const flt = c.createBiquadFilter();
+        flt.type = "lowpass";
+        flt.frequency.setValueAtTime(900, t);
+        flt.Q.setValueAtTime(0.7, t);
 
-        holdOsc1 = c.createOscillator();
-        holdOsc1.type = "triangle";
-        holdOsc1.frequency.setValueAtTime(92, t);
-        holdGain1 = c.createGain();
-        holdGain1.gain.setValueAtTime(0.0001, t);
-        holdOsc1.connect(holdGain1);
-        holdGain1.connect(holdFilter);
+        const panVal = clamp(((nx == null ? 0.5 : nx) * 2 - 1) * 0.65, -0.7, 0.7);
+        const pan = c.createStereoPanner ? c.createStereoPanner() : c.createGain();
+        if (pan.pan) pan.pan.setValueAtTime(panVal, t);
 
-        holdOsc2 = c.createOscillator();
-        holdOsc2.type = "sine";
-        holdOsc2.frequency.setValueAtTime(184, t);
-        holdGain2 = c.createGain();
-        holdGain2.gain.setValueAtTime(0.0001, t);
-        holdOsc2.connect(holdGain2);
-        holdGain2.connect(holdFilter);
+        const dryTap = c.createGain();
+        dryTap.gain.setValueAtTime(0.35, t);
+        const wetTap = c.createGain();
+        wetTap.gain.setValueAtTime(1.0, t);
 
-        holdNoise = c.createBufferSource();
-        holdNoise.buffer = noiseBuf;
-        holdNoise.loop = true;
-        holdNoiseGain = c.createGain();
-        holdNoiseGain.gain.setValueAtTime(0.0001, t);
-        holdNoise.connect(holdNoiseGain);
-        holdNoiseGain.connect(holdFilter);
+        flt.connect(pan);
+        pan.connect(dryTap);
+        pan.connect(wetTap);
+        dryTap.connect(dryBus);
+        wetTap.connect(wetBus);
 
-        holdOsc1.start(t);
-        holdOsc2.start(t);
-        holdNoise.start(t);
+        const freqs = [146.83, 147.4, 220.0, 329.63, 659.25];
+        const oscs = [];
+        const gains = [];
+        freqs.forEach((f) => {
+          const osc = c.createOscillator();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(f, t);
+          const g = c.createGain();
+          g.gain.setValueAtTime(0.0001, t);
+          osc.connect(g);
+          g.connect(flt);
+          osc.start(t);
+          oscs.push(osc);
+          gains.push(g);
+        });
+
+        holdState = { oscs, gains, flt, pan, dryTap, wetTap };
       } catch (_) {}
     };
 
     const updateHold = (charge, nx) => {
-      if (!ctx || !holdGain1 || muted) return;
+      if (!ctx || !holdState || muted) return;
       try {
         const t = ctx.currentTime;
-        const tau = 0.035;
+        const tau = 0.045;
         if (charge > 0.02) {
           const ch = clamp(charge, 0, 1);
-          const f = 92 + 92 * ch;
-          holdOsc1.frequency.setTargetAtTime(f, t, tau);
-          holdOsc2.frequency.setTargetAtTime(f * 2, t, tau);
-          holdFilter.frequency.setTargetAtTime(240 + 1080 * ch, t, tau);
-          holdGain1.gain.setTargetAtTime(0.0001 + 0.115 * ch, t, tau);
-          holdGain2.gain.setTargetAtTime(0.0001 + 0.045 * ch, t, tau);
-          holdNoiseGain.gain.setTargetAtTime(0.0001 + 0.032 * ch, t, tau);
-          if (holdPan && holdPan.pan) {
-            holdPan.pan.setTargetAtTime(
+          const v1 = smoothstep(0.02, 0.72, ch);
+          const v2 = smoothstep(0.12, 0.85, ch);
+          const v3 = smoothstep(0.4, 1.0, ch);
+          const targets = [
+            0.0001 + 0.042 * v1,
+            0.0001 + 0.026 * v1,
+            0.0001 + 0.048 * v2,
+            0.0001 + 0.032 * v3,
+            0.0001 + 0.016 * v3,
+          ];
+          holdState.gains.forEach((g, idx) => g.gain.setTargetAtTime(targets[idx], t, tau));
+          holdState.flt.frequency.setTargetAtTime(900 + 1500 * ch, t, tau);
+          if (holdState.pan && holdState.pan.pan) {
+            holdState.pan.pan.setTargetAtTime(
               clamp(((nx == null ? 0.5 : nx) * 2 - 1) * 0.65, -0.7, 0.7),
               t,
               tau
@@ -409,64 +400,86 @@
       } catch (_) {}
     };
 
-    const updateSpin = (angSpeed, panNormX) => {
+    const updateSpin = (angSpeed, panNormX, dt) => {
       if (!ctx || ctx.state !== "running" || muted) {
+        spinAccum *= 0.85;
         if (ctx && spinNoiseGain) {
           try {
-            const t = ctx.currentTime;
-            spinNoiseGain.gain.setTargetAtTime(0.0001, t, 0.04);
-            spinOscGain.gain.setTargetAtTime(0.0001, t, 0.04);
+            spinNoiseGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.04);
           } catch (_) {}
         }
         return;
       }
 
-      const tVal = clamp((angSpeed - 0.35) / 4.2, 0, 1);
-      if (tVal <= 0 && !spinNoise) return;
+      if (angSpeed > 0.45) {
+        spinAccum += angSpeed * (dt || 0.016);
+        const now = performance.now();
+        if (spinAccum >= 0.28 && now - lastSpinTickAt >= 44) {
+          spinAccum = spinAccum % 0.28;
+          lastSpinTickAt = now;
+          const tVal = clamp((angSpeed - 0.45) / 4.5, 0, 1);
+          const gain = 0.015 + tVal * 0.026;
+          try {
+            const cTime = ctx.currentTime;
+            const panVal = clamp(((panNormX == null ? 0.5 : panNormX) * 2 - 1) * 0.35, -0.45, 0.45);
+            const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
+            if (pan.pan) pan.pan.setValueAtTime(panVal, cTime);
+            const dTap = ctx.createGain();
+            dTap.gain.setValueAtTime(0.92, cTime);
+            const wTap = ctx.createGain();
+            wTap.gain.setValueAtTime(0.18, cTime);
+            pan.connect(dTap);
+            pan.connect(wTap);
+            dTap.connect(dryBus);
+            wTap.connect(wetBus);
+
+            const lp = ctx.createBiquadFilter();
+            lp.type = "lowpass";
+            lp.frequency.setValueAtTime(620 + tVal * 380, cTime);
+            lp.connect(pan);
+
+            playTone(190 + tVal * 135, gain, 0.004, 0.026, lp, cTime, "sine");
+            spinTickCount++;
+            if (gain > spinPeakGain) spinPeakGain = gain;
+          } catch (_) {}
+        }
+      } else {
+        spinAccum *= 0.85;
+      }
+
+      const tFast = clamp((angSpeed - 1.35) / 4.2, 0, 1);
+      if (tFast <= 0 && !spinNoise) return;
 
       try {
-        const t = ctx.currentTime;
+        const cTime = ctx.currentTime;
         if (!spinNoise) {
-          spinPan = makePanner(panNormX);
-          spinBp = ctx.createBiquadFilter();
-          spinBp.type = "bandpass";
-          spinBp.Q.setValueAtTime(2.6, t);
-          spinBp.frequency.setValueAtTime(180, t);
+          spinPan = makePanner(panNormX, 0);
+          spinLp = ctx.createBiquadFilter();
+          spinLp.type = "lowpass";
+          spinLp.Q.setValueAtTime(0.7, cTime);
+          spinLp.frequency.setValueAtTime(115, cTime);
           spinNoiseGain = ctx.createGain();
-          spinNoiseGain.gain.setValueAtTime(0.0001, t);
+          spinNoiseGain.gain.setValueAtTime(0.0001, cTime);
           spinNoise = ctx.createBufferSource();
           spinNoise.buffer = noiseBuf;
           spinNoise.loop = true;
-          spinNoise.connect(spinBp);
-          spinBp.connect(spinNoiseGain);
+          spinNoise.connect(spinLp);
+          spinLp.connect(spinNoiseGain);
           spinNoiseGain.connect(spinPan);
-
-          spinOsc = ctx.createOscillator();
-          spinOsc.type = "sine";
-          spinOsc.frequency.setValueAtTime(58, t);
-          spinOscGain = ctx.createGain();
-          spinOscGain.gain.setValueAtTime(0.0001, t);
-          spinOsc.connect(spinOscGain);
-          spinOscGain.connect(spinPan);
-
-          spinNoise.start(t);
-          spinOsc.start(t);
+          spinNoise.start(cTime);
         }
 
-        const nGain = tVal > 0 ? Math.max(0.0001, tVal * tVal * 0.095) : 0.0001;
-        const oGain = tVal > 0 ? Math.max(0.0001, tVal * tVal * 0.045) : 0.0001;
-        spinBp.frequency.setTargetAtTime(180 + tVal * 440, t, 0.045);
-        spinOsc.frequency.setTargetAtTime(58 + tVal * 38, t, 0.045);
-        spinNoiseGain.gain.setTargetAtTime(nGain, t, 0.045);
-        spinOscGain.gain.setTargetAtTime(oGain, t, 0.045);
+        const nGain = tFast > 0 ? Math.max(0.0001, tFast * tFast * 0.022) : 0.0001;
+        spinLp.frequency.setTargetAtTime(115 + tFast * 75, cTime, 0.05);
+        spinNoiseGain.gain.setTargetAtTime(nGain, cTime, 0.05);
         if (spinPan && spinPan.pan) {
           spinPan.pan.setTargetAtTime(
-            clamp(((panNormX == null ? 0.5 : panNormX) * 2 - 1) * 0.65, -0.7, 0.7),
-            t,
-            0.045
+            clamp(((panNormX == null ? 0.5 : panNormX) * 2 - 1) * 0.4, -0.5, 0.5),
+            cTime,
+            0.05
           );
         }
-        if (tVal > 0 && nGain > spinPeakGain) {
+        if (tFast > 0 && nGain > spinPeakGain) {
           spinPeakGain = nGain;
         }
       } catch (_) {}
@@ -549,11 +562,10 @@
 
     const silence = () => {
       stopHold();
+      spinAccum = 0;
       if (ctx && spinNoiseGain) {
         try {
-          const t = ctx.currentTime;
-          spinNoiseGain.gain.setTargetAtTime(0.0001, t, 0.02);
-          spinOscGain.gain.setTargetAtTime(0.0001, t, 0.02);
+          spinNoiseGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.02);
         } catch (_) {}
       }
     };
@@ -596,6 +608,7 @@
         lastEvent,
         holdLockCount,
         spinPeakGain,
+        spinTickCount,
       }),
     };
   }
@@ -811,10 +824,8 @@
       uniform vec3 u_lightDir;
       uniform vec2 u_pointer;
       uniform float u_ptrActive;
-      uniform vec4 u_rip0;
-      uniform vec4 u_rip1;
-      uniform vec4 u_rip2;
-      uniform vec4 u_rip3;
+      uniform vec4 u_rips[16];
+      uniform int u_ripCount;
       uniform vec4 u_hold;
 
       float hash(vec2 p) {
@@ -918,7 +929,10 @@
           float chargeRing = exp(-pow((holdDist - ringRad) / ringW, 2.0)) * smoothstep(0.05, 0.25, hc) * (0.06 + 0.14 * hc);
           holdCore = (coreGlow + chargeRing) * holdVis * (1.0 - inside * 0.55);
         }
-        pWarped += ripWarp(u_rip0, pAspect) + ripWarp(u_rip1, pAspect) + ripWarp(u_rip2, pAspect) + ripWarp(u_rip3, pAspect);
+        for (int i = 0; i < 16; i++) {
+          if (i >= u_ripCount) break;
+          pWarped += ripWarp(u_rips[i], pAspect);
+        }
         vec2 q = vec2(
           fbm(pWarped + vec2(tDrift, -tDrift * 0.6)),
           fbm(pWarped + vec2(-tDrift * 0.7, tDrift * 0.9) + vec2(5.2, 1.3))
@@ -935,15 +949,16 @@
         // Mist-revealing pointer sheen in cool titanium (background only, never on lunar disc)
         float ptrReveal = exp(-distPtr2 * 3.4) * 0.052 * u_ptrActive * u_intro * (0.25 + 0.75 * mistCrest) * (1.0 - inside);
 
-        // Double-harmonic liquid mercury ripple wave + localized wavefront rim glint
-        float rawRip =
-          ripLight(u_rip0, pAspect, mistCrest) +
-          ripLight(u_rip1, pAspect, mistCrest) +
-          ripLight(u_rip2, pAspect, mistCrest) +
-          ripLight(u_rip3, pAspect, mistCrest);
-        float ripLightSum = rawRip * (1.0 - inside * 0.78);
+        // Double-harmonic liquid mercury ripple waves + soft-knee overlap + localized rim glint
+        float rawRip = 0.0;
+        for (int i = 0; i < 16; i++) {
+          if (i >= u_ripCount) break;
+          rawRip += ripLight(u_rips[i], pAspect, mistCrest);
+        }
+        float softRip = rawRip / (1.0 + rawRip * 0.62);
+        float ripLightSum = softRip * (1.0 - inside * 0.78);
         float limbMask = fresnel * smoothstep(0.58, 1.0, r) * inside;
-        float ripRimGlint = min(rawRip, 0.45) * (limbMask * 0.85 + corona * 1.35);
+        float ripRimGlint = min(softRip, 0.45) * (limbMask * 0.85 + corona * 1.35);
 
         vec3 baseVoid = vec3(0.007, 0.008, 0.011);
         vec3 obsidianCore = vec3(0.004, 0.005, 0.008);
@@ -1093,7 +1108,7 @@
     const RING_COUNT = isMobile ? 520 : 1250;
     const MOON_COUNT = SPHERE_COUNT + RING_COUNT;
     const TOTAL = STAR_COUNT + MOON_COUNT;
-    const BURST_COUNT = 220;
+    const BURST_COUNT = 520;
     const CAM_D = 4.0;
 
     // Stars [0..STAR_COUNT-1], Sphere [STAR_COUNT..STAR_COUNT+SPHERE_COUNT-1], Rings [..TOTAL-1]
@@ -1271,12 +1286,14 @@
       lightDir: gl.getUniformLocation(bgProg, "u_lightDir"),
       pointer: gl.getUniformLocation(bgProg, "u_pointer"),
       ptrActive: gl.getUniformLocation(bgProg, "u_ptrActive"),
-      rip0: gl.getUniformLocation(bgProg, "u_rip0"),
-      rip1: gl.getUniformLocation(bgProg, "u_rip1"),
-      rip2: gl.getUniformLocation(bgProg, "u_rip2"),
-      rip3: gl.getUniformLocation(bgProg, "u_rip3"),
+      rips:
+        gl.getUniformLocation(bgProg, "u_rips") ||
+        gl.getUniformLocation(bgProg, "u_rips[0]"),
+      ripCount: gl.getUniformLocation(bgProg, "u_ripCount"),
       hold: gl.getUniformLocation(bgProg, "u_hold"),
     };
+    const MAX_WAVES = 16;
+    const ripUniformData = new Float32Array(MAX_WAVES * 4);
 
     const ptLoc = {
       pos: gl.getAttribLocation(ptProg, "a_pos"),
@@ -1403,10 +1420,29 @@
       const ch = clamp(charge || 0, 0, 1);
       const st = strength || 1.0;
       const baseMaxRad = Math.max(2.35, Math.hypot(aspect, 1.0) * 1.38);
-      if (shockwaves.length >= 4) shockwaves.shift();
+      let activeWaveCount = 0;
+      let oldestActive = null;
+      for (let i = 0; i < shockwaves.length; i++) {
+        if (!shockwaves[i].retire) {
+          activeWaveCount++;
+          if (!oldestActive) oldestActive = shockwaves[i];
+        }
+      }
+      if (activeWaveCount >= MAX_WAVES - 2 && oldestActive) {
+        oldestActive.retire = true;
+      }
+      if (shockwaves.length >= MAX_WAVES) {
+        let minIdx = 0;
+        for (let i = 1; i < shockwaves.length; i++) {
+          if (shockwaves[i].env < shockwaves[minIdx].env) minIdx = i;
+        }
+        shockwaves.splice(minIdx, 1);
+      }
       shockwaves.push({
         x: nx,
         y: ny,
+        ndcX: nx * 2 - 1,
+        ndcY: ny * 2 - 1,
         age: 0,
         duration: 2.15 + ch * 0.55,
         maxRad: baseMaxRad * (1.0 + ch * 0.35),
@@ -1414,6 +1450,8 @@
         env: 0,
         strength: st,
         charge: ch,
+        fadeOut: 1,
+        retire: false,
       });
 
       const count = Math.round(
@@ -1760,19 +1798,29 @@
       }
       sound.updateSpin(
         reducedMotion ? 0 : Math.hypot(dragVelY, dragVelX),
-        smoothPtrX
+        smoothPtrX,
+        dt
       );
       for (let s = shockwaves.length - 1; s >= 0; s--) {
         const sw = shockwaves[s];
         sw.age += dt;
         const p = sw.age / sw.duration;
-        if (p >= 1) {
+        if (sw.retire) {
+          sw.fadeOut *= Math.exp(-11 * dt);
+        }
+        if (p >= 1 || sw.fadeOut < 0.012) {
           shockwaves.splice(s, 1);
           continue;
         }
         const ease = 1 - Math.pow(1 - p, 2.25);
         sw.rad = 0.015 + ease * sw.maxRad;
-        sw.env = smoothstep(0.0, 0.05, p) * Math.pow(1 - p, 1.32) * sw.strength;
+        sw.env =
+          smoothstep(0.0, 0.05, p) *
+          Math.pow(1 - p, 1.32) *
+          sw.strength *
+          sw.fadeOut;
+        sw.ndcX = sw.x * 2 - 1;
+        sw.ndcY = sw.y * 2 - 1;
       }
 
       const m00 = 1 - 2 * (sqy * sqy + sqz * sqz);
@@ -1879,11 +1927,11 @@
 
             for (let s = 0; s < shockwaves.length; s++) {
               const sw = shockwaves[s];
-              const swNdcX = sw.x * 2 - 1;
-              const swNdcY = sw.y * 2 - 1;
-              const sdx = (sxNdc - swNdcX) * aspect;
-              const sdy = syNdc - swNdcY;
+              if (sw.env < 0.015) continue;
+              const sdx = (sxNdc - sw.ndcX) * aspect;
+              const sdy = syNdc - sw.ndcY;
               const dist = Math.hypot(sdx, sdy);
+              if (Math.abs(dist - sw.rad) > 0.45) continue;
               const band = Math.exp(-Math.pow((dist - sw.rad) / 0.13, 2.0));
               if (band > 0.03 && dist > 0.001) {
                 const push = band * sw.env * 2.2 * dt;
@@ -2021,11 +2069,11 @@
 
               for (let s = 0; s < shockwaves.length; s++) {
                 const sw = shockwaves[s];
-                const swNdcX = sw.x * 2 - 1;
-                const swNdcY = sw.y * 2 - 1;
-                const dx = (mxNdc - swNdcX) * aspect;
-                const dy = myNdc - swNdcY;
+                if (sw.env < 0.015) continue;
+                const dx = (mxNdc - sw.ndcX) * aspect;
+                const dy = myNdc - sw.ndcY;
                 const dist = Math.hypot(dx, dy);
+                if (Math.abs(dist - sw.rad) > 0.45) continue;
                 const band = Math.exp(-Math.pow((dist - sw.rad) / 0.16, 2.0));
                 if (band > 0.02) {
                   const moonEnv = Math.min(sw.env, 1.75);
@@ -2143,14 +2191,22 @@
       gl.uniform3f(bgLoc.lightDir, sx, sy, sz);
       gl.uniform2f(bgLoc.pointer, smoothPtrX, smoothPtrY);
       gl.uniform1f(bgLoc.ptrActive, reducedMotion ? 0 : smoothPtrActive);
-      const ripUniforms = [bgLoc.rip0, bgLoc.rip1, bgLoc.rip2, bgLoc.rip3];
-      for (let k = 0; k < 4; k++) {
-        const sw = !reducedMotion ? shockwaves[k] : null;
-        if (sw) {
-          gl.uniform4f(ripUniforms[k], sw.x, sw.y, sw.rad, sw.env);
-        } else {
-          gl.uniform4f(ripUniforms[k], 0.5, 0.5, 0.0, 0.0);
+      const activeCount = reducedMotion
+        ? 0
+        : Math.min(shockwaves.length, MAX_WAVES);
+      if (bgLoc.ripCount) {
+        gl.uniform1i(bgLoc.ripCount, activeCount);
+      }
+      if (activeCount > 0 && bgLoc.rips) {
+        for (let k = 0; k < activeCount; k++) {
+          const sw = shockwaves[k];
+          const k4 = k * 4;
+          ripUniformData[k4] = sw.x;
+          ripUniformData[k4 + 1] = sw.y;
+          ripUniformData[k4 + 2] = sw.rad;
+          ripUniformData[k4 + 3] = sw.env;
         }
+        gl.uniform4fv(bgLoc.rips, ripUniformData);
       }
       gl.uniform4f(
         bgLoc.hold,
