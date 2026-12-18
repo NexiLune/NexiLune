@@ -1327,6 +1327,7 @@
 
     // Decoupled drag-to-spin rotational inertia state
     let isPointerDown = false;
+    let activePointerId = null;
     let isDragging = false;
     let downX = 0;
     let downY = 0;
@@ -1525,6 +1526,7 @@
       pointerActive = true;
 
       if (isPointerDown && !reducedMotion) {
+        if (activePointerId !== null && e.pointerId !== activePointerId) return;
         if (!isDragging) {
           if (Math.hypot(e.clientX - downX, e.clientY - downY) >= DRAG_THRESHOLD) {
             isDragging = true;
@@ -1546,7 +1548,7 @@
         const dy = e.clientY - lastDragY;
         const dtMove = Math.max((now - lastDragTime) * 0.001, 0.006);
         const moonPx = Math.max(ndcRadius * window.innerHeight, 200);
-        const radPerPx = 2.15 / moonPx;
+        const radPerPx = (e.pointerType === "touch" ? 2.65 : 2.15) / moonPx;
         const dAngY = clamp(dx * radPerPx, -0.35, 0.35);
         const dAngX = clamp(dy * radPerPx, -0.35, 0.35);
 
@@ -1573,7 +1575,9 @@
       if (e.pointerType === "mouse" && e.button !== 0) return;
       if (isOverInteractive(e.target)) return;
       if (reducedMotion) return;
+      if (activePointerId !== null) return;
 
+      activePointerId = e.pointerId;
       isPointerDown = true;
       isDragging = false;
       downX = e.clientX;
@@ -1601,6 +1605,7 @@
       const wasDragging = isDragging;
       const releaseCharge = holdCharge;
       isPointerDown = false;
+      activePointerId = null;
       isDragging = false;
       holdActive = false;
       holdLockFired = false;
@@ -1642,9 +1647,29 @@
       }
     };
 
-    window.addEventListener("pointerup", (e) => endDrag(e, true));
-    window.addEventListener("pointercancel", (e) => endDrag(e, false));
+    window.addEventListener("pointerup", (e) => {
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      endDrag(e, true);
+    });
+    window.addEventListener("pointercancel", (e) => {
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      endDrag(e, false);
+    });
     window.addEventListener("blur", () => endDrag(null, false));
+    window.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!isOverInteractive(e.target)) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+    window.addEventListener("contextmenu", (e) => {
+      if (isTouch && !isOverInteractive(e.target)) {
+        e.preventDefault();
+      }
+    });
 
     window.addEventListener("resize", () => {
       resize();
