@@ -1225,7 +1225,7 @@
         ringY0[ri] = ry0;
         ringIdx[ri] = which;
         // Differential Keplerian orbital velocity (inner faster, outer slower)
-        ringSpeed[ri] = 0.24 * Math.pow(1.28 / rr, 1.5) * (0.93 + 0.14 * rand());
+        ringSpeed[ri] = 0.10 * Math.pow(1.28 / rr, 1.5) * (0.93 + 0.14 * rand());
 
         const rx0 = Math.cos(a) * rr;
         const rz0 = Math.sin(a) * rr;
@@ -1248,7 +1248,7 @@
         dustRad[di] = rr;
         dustAng0[di] = ang;
         dustLat[di] = lat;
-        dustSpeed[di] = 0.045 + rand() * 0.055;
+        dustSpeed[di] = 0.022 + rand() * 0.028;
         dustPhase[di] = rand() * Math.PI * 2;
 
         const cLat = Math.cos(lat);
@@ -1768,7 +1768,7 @@
       if (!reducedMotion) {
         if (!isDragging) {
           const stepX = dragVelX * dt;
-          const stepY = (dragVelY + 0.085) * dt;
+          const stepY = (dragVelY + 0.028) * dt;
           applyWorldDeltaToTarget(stepX, stepY);
           lastRotX += stepX;
           lastRotY += stepY;
@@ -1794,8 +1794,8 @@
         );
         const frameAng = 2 * Math.acos(Math.min(1, dotPrev));
         const rawAngSpeed = dt > 0.001 ? frameAng / dt : 0;
-        // Subtract constant idle auto-rotation (~0.085 rad/s) so resting Moon stays silent
-        spinSoundSpeed = Math.max(0, rawAngSpeed - 0.14);
+        // Subtract constant idle auto-rotation (~0.028 rad/s) so resting Moon stays silent
+        spinSoundSpeed = Math.max(0, rawAngSpeed - 0.08);
         prevSqx = sqx;
         prevSqy = sqy;
         prevSqz = sqz;
