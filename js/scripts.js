@@ -4,17 +4,18 @@
   // Console Easter Egg
   (function () {
     const titleStyles = [
-      "color: #ff6b6b",
-      "background: #1a1a1a",
+      "color: #ffffff",
+      "background: #09090b",
+      "border: 1px solid rgba(255, 255, 255, 0.16)",
       "padding: 12px 20px",
       "font-size: 18px",
       "font-weight: bold",
-      "border-radius: 5px",
+      "border-radius: 6px",
       "text-shadow: 0 1px 0 #000",
       "line-height: 1.5",
     ].join(";");
 
-    console.log("%cMade with ❤️ by NexiLune", titleStyles);
+    console.log("%cMade with \u2665\uFE0E by NexiLune", titleStyles);
   })();
 
   const reducedMotion =
